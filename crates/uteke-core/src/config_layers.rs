@@ -63,6 +63,10 @@ pub const UNTRUSTED_PROJECT_KEYS: &[&str] = &[
     "capture",
     // Room id rule (#1715): a cloned repository must not loosen it.
     "rooms",
+    // Write safety: a cloned repository must not turn on a behaviour that
+    // drops, merges or links memories the caller asked to store.
+    "write",
+    "import",
 ];
 
 /// The files to resolve. Missing files are fine.

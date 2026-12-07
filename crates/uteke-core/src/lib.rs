@@ -121,6 +121,7 @@ pub mod structural_export;
 pub mod test_support;
 mod timeline;
 pub mod tombstone;
+pub mod write_safety;
 mod types;
 pub mod update_check;
 pub mod update_exec;
@@ -756,6 +757,9 @@ pub struct Uteke {
     room_naming_settings: room_naming::RoomNamingSettings,
     /// `[doc_similarity]` (#1730): set by `apply_settings`.
     doc_similarity_settings: doc_similarity::DocSimilaritySettings,
+    /// `[write]` and `[import]` write-safety switches. Upstream behaviour by
+    /// default; a binary sets them from its config, where they are required.
+    write_safety: write_safety::WriteSafety,
     /// Recall cache — avoids redundant embedding computation for repeated queries.
     recall_cache: recall_cache::RecallCache,
     /// While non-zero, recalls do not touch what they return (access count,
@@ -1221,6 +1225,7 @@ impl Uteke {
             capture_settings: capture::CaptureSettings::default(),
             room_naming_settings: room_naming::RoomNamingSettings::default(),
             doc_similarity_settings: doc_similarity::DocSimilaritySettings::default(),
+            write_safety: write_safety::WriteSafety::default(),
             embed_cache_path,
         }
     }
@@ -1304,6 +1309,17 @@ impl Uteke {
     /// CLI and server config.
     pub fn set_privacy_config(&mut self, config: privacy::PrivacyConfig) {
         self.privacy_config = config;
+    }
+
+    /// Set the write-safety switches (`[write]`, `[import]`). Called once at
+    /// startup by [`OpenConfig::open`], which requires every key.
+    pub fn set_write_safety(&mut self, safety: write_safety::WriteSafety) {
+        self.write_safety = safety;
+    }
+
+    /// The write-safety switches in force.
+    pub fn write_safety(&self) -> write_safety::WriteSafety {
+        self.write_safety
     }
 
     /// The privacy filter in force.

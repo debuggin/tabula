@@ -307,6 +307,11 @@ fn main() {
     let uteke = match open_config.open(&db_path) {
         Ok(u) => {
             info!("Privacy filter: {:?}", u.privacy_config().mode);
+            let ws = u.write_safety();
+            info!(
+                "Write safety: auto_link={}, dedup={}, content_edges={}, import dedup_content={}",
+                ws.auto_link, ws.write_dedup, ws.content_edges, ws.import_dedup_content,
+            );
             info!(
                 "Dream config loaded: dedup={:.2}, orphan_thresh={:.2}",
                 engine.dream.dedup_threshold, engine.dream.orphan_importance_threshold,

@@ -32,6 +32,7 @@
 use crate::config_layers::{Layers, resolve};
 use crate::embedding_config::{ResolvedEmbedding, StoreSettings};
 use crate::privacy::{PrivacyConfig, PrivacyFile};
+use crate::write_safety::{WriteSafety, WriteSafetyFile};
 use crate::{EngineSettings, Error, Uteke};
 use std::path::Path;
 
@@ -47,6 +48,9 @@ pub struct OpenConfig {
     pub vector_backend: String,
     /// The `[privacy]` filter with `UTEKE_PRIVACY_MODE` on top.
     pub privacy: PrivacyConfig,
+    /// The `[write]` and `[import]` write-safety switches. Every key is
+    /// required: resolving fails when one is absent.
+    pub write_safety: WriteSafety,
 }
 
 impl OpenConfig {
@@ -69,11 +73,13 @@ impl OpenConfig {
         let store = resolve::<StoreSettings>(layers).value;
         let privacy = resolve::<PrivacyFile>(layers).value.privacy;
         let embedding = store.embedding.resolve_from(&env)?;
+        let write_safety = resolve::<WriteSafetyFile>(layers).value.require()?;
         Ok(Self {
             engine: engine.with_env_overrides_from(&env),
             embedding,
             vector_backend: store.vector.backend,
             privacy: crate::privacy::config_with_env(privacy, &env),
+            write_safety,
         })
     }
 
@@ -92,6 +98,7 @@ impl OpenConfig {
         )?;
         uteke.apply_settings(&self.engine);
         uteke.set_privacy_config(self.privacy.clone());
+        uteke.set_write_safety(self.write_safety);
         Ok(uteke)
     }
 }
@@ -112,7 +119,21 @@ mod tests {
         None
     }
 
+    /// The write-safety block every loadable config must carry.
+    const WRITE_SAFETY_OFF: &str = "\n[write]\nauto_link = false\ndedup = false\n\
+         content_edges = false\n[import]\ndedup_content = false\n";
+
+    /// Resolve with the write-safety block appended to the global file.
     fn resolve_toml(
+        global: &str,
+        project: &str,
+        trust: bool,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<OpenConfig, String> {
+        resolve_toml_raw(&format!("{global}{WRITE_SAFETY_OFF}"), project, trust, env)
+    }
+
+    fn resolve_toml_raw(
         global: &str,
         project: &str,
         trust: bool,
@@ -129,6 +150,33 @@ mod tests {
             },
             env,
         )
+    }
+
+    #[test]
+    fn a_config_without_the_write_safety_keys_does_not_load() {
+        let err = resolve_toml_raw("", "", false, no_env).err().expect("must refuse");
+        assert!(err.contains("[write] dedup"), "{err}");
+        assert!(err.contains("never falls back"), "{err}");
+    }
+
+    #[test]
+    fn the_write_safety_keys_reach_the_opened_store() {
+        let c = resolve_toml("", "", false, no_env).unwrap();
+        assert_eq!(c.write_safety, WriteSafety::VERBATIM);
+        let dir = tempfile::tempdir().unwrap();
+        let u = c.open(dir.path().join("uteke.db")).unwrap();
+        assert_eq!(u.write_safety(), WriteSafety::VERBATIM);
+    }
+
+    #[test]
+    fn an_untrusted_project_file_cannot_set_the_write_safety_keys() {
+        let on = "[write]\nauto_link = true\ndedup = true\ncontent_edges = true\n\
+                  [import]\ndedup_content = true\n";
+        // The global file sets them off; an untrusted project cannot turn them on.
+        let c = resolve_toml("", on, false, no_env).unwrap();
+        assert_eq!(c.write_safety, WriteSafety::VERBATIM);
+        // Nor can it supply them when the global file has none.
+        assert!(resolve_toml_raw("", on, false, no_env).is_err());
     }
 
     #[test]
