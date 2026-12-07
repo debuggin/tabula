@@ -385,7 +385,15 @@ impl crate::Uteke {
                 target_ns.clone(),
                 crate::provenance::content_hash(&entry.content),
             );
-            match stored_content.get(&content_key) {
+            // `[import] dedup_content = false`: equal text is not identity; the
+            // row is stored (under its own id when it has one).
+            let dedup_content = self.write_safety.import_dedup_content;
+            let stored_copy = if dedup_content {
+                stored_content.get(&content_key)
+            } else {
+                None
+            };
+            match stored_copy {
                 Some((existing_id, false)) => {
                     deduped += 1;
                     if !row_deprecated {
@@ -422,7 +430,11 @@ impl crate::Uteke {
                 };
             let content_hash = (options.defer_embedding && !row_deprecated)
                 .then(|| crate::provenance::content_hash(&entry.content));
-            if let Some(existing_id) = content_hash.as_ref().and_then(|h| known_hashes.get(h)) {
+            if let Some(existing_id) = content_hash
+                .as_ref()
+                .filter(|_| dedup_content)
+                .and_then(|h| known_hashes.get(h))
+            {
                 deduped += 1;
                 room_links.apply(self, existing_id, &rooms, &link_author);
                 continue;
@@ -1952,5 +1964,47 @@ mod cloud_export_tests {
         ] {
             assert!(json.get(key).is_none(), "{key}: {json}");
         }
+    }
+}
+
+#[cfg(test)]
+mod import_dedup_content_tests {
+    use crate::write_safety::WriteSafety;
+
+    const A: &str = "0193a000-0000-7000-8000-00000000000a";
+    const B: &str = "0193a000-0000-7000-8000-00000000000b";
+    const C: &str = "0193a000-0000-7000-8000-00000000000c";
+
+    fn rows() -> String {
+        format!(
+            "{{\"id\":\"{A}\",\"content\":\"same record text\"}}\n\
+             {{\"id\":\"{B}\",\"content\":\"same record text\"}}\n\
+             {{\"id\":\"{C}\",\"content\":\"already stored text\"}}\n"
+        )
+    }
+
+    #[test]
+    fn dedup_content_off_stores_every_row_with_its_own_id() {
+        let mut u = crate::test_support::open_keyword();
+        u.set_write_safety(WriteSafety::VERBATIM);
+        u.remember("already stored text", &[], None, None).unwrap();
+        let r = u.import(&rows(), None).unwrap();
+        assert_eq!(r.imported, 3, "{r:?}");
+        for (id, text) in [(A, "same record text"), (B, "same record text"), (C, "already stored text")] {
+            assert_eq!(u.get_by_id(id).unwrap().unwrap().content, text);
+        }
+        // Importing the same file again is still idempotent: same id, same text.
+        let again = u.import(&rows(), None).unwrap();
+        assert_eq!(again.imported, 0, "{again:?}");
+    }
+
+    #[test]
+    fn dedup_content_on_keeps_the_upstream_skip() {
+        let u = crate::test_support::open_keyword();
+        u.remember("already stored text", &[], None, None).unwrap();
+        let r = u.import(&rows(), None).unwrap();
+        assert_eq!(r.imported, 1, "{r:?}");
+        assert!(u.get_by_id(B).unwrap().is_none());
+        assert!(u.get_by_id(C).unwrap().is_none());
     }
 }
