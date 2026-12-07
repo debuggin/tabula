@@ -121,6 +121,7 @@ pub mod structural_export;
 pub mod test_support;
 mod timeline;
 pub mod tombstone;
+pub(crate) mod recall_boost;
 pub mod write_safety;
 mod types;
 pub mod update_check;
@@ -1285,6 +1286,12 @@ impl Uteke {
     /// engine's.
     pub(crate) fn salience_recency_in_force(&self) -> salience_recency::SalienceRecencyConfig {
         salience_recency::BoostScope::current().unwrap_or(self.salience_recency_config)
+    }
+
+    /// The engine's boost weights: what a recall uses when it does not ask
+    /// for its own (`[recall_boost]` on a store opened through `OpenConfig`).
+    pub fn salience_recency_config(&self) -> salience_recency::SalienceRecencyConfig {
+        self.salience_recency_config
     }
 
     /// Set Jaccard token reranking weight (#719).

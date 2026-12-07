@@ -32,8 +32,9 @@
 use crate::config_layers::{Layers, resolve};
 use crate::embedding_config::{ResolvedEmbedding, StoreSettings};
 use crate::privacy::{PrivacyConfig, PrivacyFile};
+use crate::recall_boost::RecallBoostFile;
 use crate::write_safety::{WriteSafety, WriteSafetyFile};
-use crate::{EngineSettings, Error, Uteke};
+use crate::{EngineSettings, Error, SalienceRecencyConfig, Uteke};
 use std::path::Path;
 
 /// Everything needed to open a store and configure it, resolved.
@@ -51,6 +52,8 @@ pub struct OpenConfig {
     /// The `[write]` and `[import]` write-safety switches. Every key is
     /// required: resolving fails when one is absent.
     pub write_safety: WriteSafety,
+    /// The `[recall_boost]` engine weights. Both keys are required.
+    pub recall_boost: SalienceRecencyConfig,
 }
 
 impl OpenConfig {
@@ -73,13 +76,25 @@ impl OpenConfig {
         let store = resolve::<StoreSettings>(layers).value;
         let privacy = resolve::<PrivacyFile>(layers).value.privacy;
         let embedding = store.embedding.resolve_from(&env)?;
-        let write_safety = resolve::<WriteSafetyFile>(layers).value.require()?;
+        // Both families are checked before either error is returned, so one
+        // message names every missing key.
+        let (write_safety, recall_boost) = match (
+            resolve::<WriteSafetyFile>(layers).value.require(),
+            resolve::<RecallBoostFile>(layers).value.require(),
+        ) {
+            (Ok(w), Ok(r)) => (w, r),
+            (w, r) => {
+                let errors: Vec<String> = [w.err(), r.err()].into_iter().flatten().collect();
+                return Err(errors.join("; "));
+            }
+        };
         Ok(Self {
             engine: engine.with_env_overrides_from(&env),
             embedding,
             vector_backend: store.vector.backend,
             privacy: crate::privacy::config_with_env(privacy, &env),
             write_safety,
+            recall_boost,
         })
     }
 
@@ -99,6 +114,7 @@ impl OpenConfig {
         uteke.apply_settings(&self.engine);
         uteke.set_privacy_config(self.privacy.clone());
         uteke.set_write_safety(self.write_safety);
+        uteke.set_salience_recency_config(self.recall_boost);
         Ok(uteke)
     }
 }
@@ -121,7 +137,8 @@ mod tests {
 
     /// The write-safety block every loadable config must carry.
     const WRITE_SAFETY_OFF: &str = "\n[write]\nauto_link = false\ndedup = false\n\
-         content_edges = false\n[import]\ndedup_content = false\n";
+         content_edges = false\n[import]\ndedup_content = false\n\
+         [recall_boost]\nsalience = 0.0\nrecency = 0.0\n";
 
     /// Resolve with the write-safety block appended to the global file.
     fn resolve_toml(
@@ -177,6 +194,36 @@ mod tests {
         assert_eq!(c.write_safety, WriteSafety::VERBATIM);
         // Nor can it supply them when the global file has none.
         assert!(resolve_toml_raw("", on, false, no_env).is_err());
+    }
+
+    #[test]
+    fn a_config_without_the_recall_boost_keys_does_not_load() {
+        let write_only = "[write]\nauto_link = false\ndedup = false\ncontent_edges = false\n\
+                          [import]\ndedup_content = false\n";
+        let err = resolve_toml_raw(write_only, "", false, no_env)
+            .err()
+            .expect("must refuse");
+        assert!(err.contains("[recall_boost] salience"), "{err}");
+        assert!(err.contains("[recall_boost] recency"), "{err}");
+        // With nothing configured, one message names both families.
+        let err = resolve_toml_raw("", "", false, no_env).err().unwrap();
+        assert!(err.contains("[write] dedup") && err.contains("[recall_boost] recency"), "{err}");
+    }
+
+    #[test]
+    fn the_recall_boost_keys_reach_the_opened_store() {
+        let c = resolve_toml("", "", false, no_env).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let u = c.open(dir.path().join("uteke.db")).unwrap();
+        assert!(u.salience_recency_config().is_noop());
+        assert!(u.salience_recency_in_force().is_noop());
+    }
+
+    #[test]
+    fn an_untrusted_project_file_cannot_set_the_recall_boost_keys() {
+        let on = "[recall_boost]\nsalience = 0.1\nrecency = 0.1\n";
+        let c = resolve_toml("", on, false, no_env).unwrap();
+        assert!(c.recall_boost.is_noop());
     }
 
     #[test]

@@ -312,6 +312,11 @@ fn main() {
                 "Write safety: auto_link={}, dedup={}, content_edges={}, import dedup_content={}",
                 ws.auto_link, ws.write_dedup, ws.content_edges, ws.import_dedup_content,
             );
+            let rb = u.salience_recency_config();
+            info!(
+                "Recall boost: salience={}, recency={}",
+                rb.salience_weight, rb.recency_weight,
+            );
             info!(
                 "Dream config loaded: dedup={:.2}, orphan_thresh={:.2}",
                 engine.dream.dedup_threshold, engine.dream.orphan_importance_threshold,

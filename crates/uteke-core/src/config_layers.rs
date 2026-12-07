@@ -67,6 +67,8 @@ pub const UNTRUSTED_PROJECT_KEYS: &[&str] = &[
     // drops, merges or links memories the caller asked to store.
     "write",
     "import",
+    // Recall boosts: a cloned repository must not reorder recall.
+    "recall_boost",
 ];
 
 /// The files to resolve. Missing files are fine.
