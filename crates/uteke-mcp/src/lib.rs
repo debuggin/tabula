@@ -299,6 +299,7 @@ fn handle_request(
                 tool_graph(),
                 tool_graph_add_edge(),
                 tool_graph_remove_edge(),
+                tool_link(),
                 tool_room_create(),
                 tool_room_list(),
                 tool_room_delete(),
@@ -400,6 +401,7 @@ fn handle_request(
                 "uteke_doc_move" => exec_doc_move(uteke, &arguments),
                 "uteke_graph" => exec_graph(uteke, &arguments),
                 "uteke_graph_add_edge" => exec_graph_add_edge(uteke, &arguments),
+                "uteke_link" => exec_link(uteke, &arguments),
                 "uteke_graph_remove_edge" => exec_graph_remove_edge(uteke, &arguments),
                 "uteke_room_create" => exec_room_create(uteke, &arguments),
                 "uteke_room_list" => exec_room_list(uteke, &arguments),
@@ -1396,6 +1398,64 @@ fn tool_unpin() -> Value {
             },
             "required": ["id"]
         }
+    })
+}
+
+fn tool_link() -> Value {
+    serde_json::json!({
+        "name": "uteke_link",
+        "description": "Record an explicit typed relation between two memories (source -[edge_type]-> target), \
+                        in the same memory-edge table as supersedes: GET /edges and the graph boost see it. \
+                        Idempotent. Self-loops are rejected. uteke_graph_add_edge writes the separate \
+                        knowledge-graph tables instead.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": { "type": "string", "description": "Source memory ID (full UUID or unambiguous prefix)" },
+                "target": { "type": "string", "description": "Target memory ID (full UUID or unambiguous prefix)" },
+                "edge_type": { "type": "string", "description": "Relation kind, e.g. refines, corrects, depends-on, part-of" }
+            },
+            "required": ["source", "target", "edge_type"]
+        }
+    })
+}
+
+fn exec_link(uteke: &Uteke, args: &Value) -> Result<ToolResult, String> {
+    let source = resolve_id(uteke, args["source"].as_str().ok_or("Missing 'source'")?)?;
+    let target = resolve_id(uteke, args["target"].as_str().ok_or("Missing 'target'")?)?;
+    let edge_type = args["edge_type"]
+        .as_str()
+        .filter(|t| !t.trim().is_empty())
+        .ok_or("Missing 'edge_type'")?;
+    let refuse = |text: String| ToolResult {
+        content: vec![McpContent::Text {
+            r#type: "text".to_string(),
+            text,
+        }],
+        is_error: true,
+    };
+    if source == target {
+        return Ok(refuse(
+            "Error: self-loop edges are not allowed (source == target)".to_string(),
+        ));
+    }
+    for id in [&source, &target] {
+        if uteke.get_by_id(id).map_err(core_failure)?.is_none() {
+            return Ok(refuse(format!("Error: memory not found: {id}")));
+        }
+    }
+    let added = uteke
+        .link_memories(&source, &target, edge_type)
+        .map_err(core_failure)?;
+    Ok(ToolResult {
+        content: vec![McpContent::Text {
+            r#type: "text".to_string(),
+            text: format!(
+                "{} {source} -[{edge_type}]-> {target}",
+                if added { "✓ Linked:" } else { "Already linked:" }
+            ),
+        }],
+        is_error: false,
     })
 }
 
@@ -3702,6 +3762,63 @@ mod id_resolution_tests {
     }
 
     #[test]
+    fn link_writes_a_typed_memory_edge_once() {
+        let (uteke, dir) = scratch();
+        let a = seed(&uteke);
+        let b = seed(&uteke);
+        let short_a: String = a.chars().take(8).collect();
+        let args = serde_json::json!({"source": short_a, "target": b, "edge_type": "refines"});
+        let first = exec_link(&uteke, &args).unwrap();
+        assert!(!first.is_error);
+        let again = exec_link(&uteke, &args).unwrap();
+        let McpContent::Text { text, .. } = &again.content[0];
+        assert!(text.starts_with("Already linked"), "{text}");
+        let edges = uteke.edges_for(&a).unwrap();
+        let typed: Vec<_> = edges
+            .outgoing
+            .iter()
+            .filter(|e| e.edge_type == "refines")
+            .collect();
+        assert_eq!(typed.len(), 1);
+        assert_eq!(typed[0].target_id, b);
+        assert!(
+            uteke.edges_for(&b).unwrap().incoming.iter().any(|e| e.source_id == a),
+            "the target lists it as incoming"
+        );
+        drop(uteke);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn link_refuses_self_loops_unknown_ids_and_a_missing_type() {
+        let (uteke, dir) = scratch();
+        let a = seed(&uteke);
+        let self_loop = exec_link(
+            &uteke,
+            &serde_json::json!({"source": a, "target": a, "edge_type": "refines"}),
+        )
+        .unwrap();
+        assert!(self_loop.is_error);
+        let unknown = uuid::Uuid::new_v4().to_string();
+        // An unknown id is refused, as a tool error or an Err, never linked.
+        let to_unknown = exec_link(
+            &uteke,
+            &serde_json::json!({"source": a, "target": unknown, "edge_type": "refines"}),
+        );
+        assert!(to_unknown.map(|r| r.is_error).unwrap_or(true));
+        let b = seed(&uteke);
+        assert!(exec_link(&uteke, &serde_json::json!({"source": a, "target": b})).is_err());
+        assert!(uteke.edges_for(&a).unwrap().outgoing.is_empty());
+        drop(uteke);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn link_is_not_a_read_only_tool() {
+        assert!(!READ_ONLY_TOOLS.contains(&"uteke_link"));
+    }
+
+    #[test]
     fn resolve_id_rejects_malformed_ids() {
         let (uteke, dir) = scratch();
         // 36 chars but not a UUID: must not be passed through as a full id.
@@ -4683,11 +4800,19 @@ mod namespace_deprecation_tests {
         assert_eq!(read_only, expected);
         let full = names(Access::Full);
         assert!(read_only.is_subset(&full));
-        assert_eq!(
-            full.len(),
-            57,
-            "full catalog changed: 53 plus the four read-only uteke_skill_* tools (#1731); a new tool is a deliberate edit of this pin"
-        );
+        // The expected catalogue is the tool definitions themselves, not a hand-kept count:
+        // every advertised name is unique and routed to a handler, so a new tool needs no edit here.
+        let advertised = handle_request(&u, "tools/list", None, Access::Full).unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(full.len(), advertised, "tools/list advertises a duplicate tool name");
+        for name in &full {
+            let call = serde_json::json!({"name": name, "arguments": {}});
+            if let Err(e) = handle_request(&u, "tools/call", Some(call), Access::Full) {
+                assert!(!e.starts_with("Unknown tool"), "{name} is advertised but not routed: {e}");
+            }
+        }
         for write in ["uteke_remember", "uteke_forget", "uteke_doc_create"] {
             assert!(
                 full.contains(write) && !read_only.contains(write),

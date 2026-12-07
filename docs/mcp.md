@@ -160,7 +160,7 @@ A client that parses the tool text itself can turn the block off with
 
 ## Available Tools
 
-Both transports expose the same 57 tools (MCP protocol version `2025-06-18`):
+Both transports expose the same 58 tools (MCP protocol version `2025-06-18`):
 
 | Tool | Description |
 |------|-------------|
@@ -197,6 +197,7 @@ Both transports expose the same 57 tools (MCP protocol version `2025-06-18`):
 | `uteke_graph` | Get nodes + edges JSON for visualization |
 | `uteke_graph_add_edge` | Create a typed edge between two memories (#542) |
 | `uteke_graph_remove_edge` | Remove an edge between two memories (#542) |
+| `uteke_link` | Record an explicit typed relation in the memory-edge table (the one `supersedes` and `GET /edges` use) |
 | `uteke_room_recall` | Semantic recall within a room |
 | `uteke_room_memories` | List memories in a room (#569) |
 | `uteke_room_create` | Create a room |
