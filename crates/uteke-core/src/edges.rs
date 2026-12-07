@@ -853,6 +853,10 @@ impl crate::Uteke {
         embedding: &[f32],
         namespace: Option<&str>,
     ) {
+        // `[write] auto_link = false`: no edge the caller did not ask for.
+        if !self.write_safety.auto_link {
+            return;
+        }
         const SIMILAR_THRESHOLD: f32 = 0.80;
         const DUPLICATE_THRESHOLD: f32 = 0.92;
         // Candidates that may become edges.
@@ -1740,6 +1744,32 @@ mod tests {
         assert!(
             has_similar,
             "expected similar_to or possible_duplicate edge for near-identical memories"
+        );
+    }
+
+    #[test]
+    fn auto_link_off_adds_no_cosine_edges() {
+        let mut uteke = crate::test_support::open_keyword();
+        uteke.set_write_safety(crate::write_safety::WriteSafety {
+            auto_link: false,
+            ..crate::write_safety::WriteSafety::default()
+        });
+        let _id1 = uteke
+            .remember("The project deadline is next Friday", &[], None, Some("default"))
+            .unwrap();
+        let id2 = uteke
+            .remember(
+                "The project deadline is next Friday afternoon",
+                &[],
+                None,
+                Some("default"),
+            )
+            .unwrap();
+        let edges = uteke.edges_for(&id2).unwrap();
+        assert!(
+            !edges.outgoing.iter().any(|e| e.edge_type == EDGE_SIMILAR_TO
+                || e.edge_type == EDGE_POSSIBLE_DUPLICATE),
+            "auto_link = false must add no similar_to or possible_duplicate edge"
         );
     }
 
