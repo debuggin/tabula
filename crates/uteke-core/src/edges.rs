@@ -738,6 +738,11 @@ impl crate::Uteke {
         metadata: &serde_json::Value,
         namespace: Option<&str>,
     ) {
+        // `[write] content_edges = false`: the text is stored, never read as
+        // instructions; `^<uuid>` in a memory does not supersede anything.
+        if !self.write_safety.content_edges {
+            return;
+        }
         let refs = extract_refs(content, tags, metadata);
         if refs.is_empty() {
             return;
@@ -1665,6 +1670,34 @@ mod tests {
             .unwrap();
         let created = store.rebuild_backlinks().unwrap();
         assert_eq!(created, 0, "non-forward types are not backlinked");
+    }
+
+    #[test]
+    fn content_edges_off_reads_no_edge_from_the_text() {
+        let mut uteke = crate::test_support::open_keyword();
+        uteke.set_write_safety(crate::write_safety::WriteSafety {
+            content_edges: false,
+            auto_link: false,
+            ..crate::write_safety::WriteSafety::default()
+        });
+        let target = uteke
+            .remember("target memory", &["t"], None, Some("default"))
+            .unwrap();
+        let source = uteke
+            .remember(
+                &format!("new version ^{target} and >{target}, see @t"),
+                &[],
+                None,
+                Some("default"),
+            )
+            .unwrap();
+        assert!(uteke.edges_for(&source).unwrap().outgoing.is_empty());
+        let old = uteke.get_by_id(&target).unwrap().unwrap();
+        assert!(!old.deprecated, "text must never supersede a memory");
+        assert_eq!(
+            uteke.get_by_id(&source).unwrap().unwrap().content,
+            format!("new version ^{target} and >{target}, see @t")
+        );
     }
 
     #[test]
