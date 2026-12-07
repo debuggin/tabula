@@ -285,6 +285,12 @@ impl crate::Uteke {
     ) -> Result<Option<String>, Error> {
         const DEDUP_THRESHOLD: f32 = 0.95;
 
+        // `[write] dedup = false`: a near-duplicate is a new memory, stored as
+        // written; nothing the caller sent is dropped.
+        if !self.write_safety.write_dedup {
+            return Ok(None);
+        }
+
         let index = match self.index.try_read() {
             Ok(i) => i,
             Err(_) => return Ok(None), // Don't block if locked
@@ -569,6 +575,33 @@ mod dedup_tests {
             .remember("The sky is blue today", &[], None, Some("dedup"))
             .unwrap();
         assert_eq!(id1, id2, "exact duplicate should return existing ID");
+    }
+
+    #[test]
+    fn test_dedup_off_stores_every_write() {
+        let mut uteke = crate::test_support::open_keyword();
+        uteke.set_write_safety(crate::write_safety::WriteSafety {
+            write_dedup: false,
+            ..crate::write_safety::WriteSafety::default()
+        });
+        let id1 = uteke
+            .remember("The sky is blue today", &[], None, Some("dedup-off"))
+            .unwrap();
+        let id2 = uteke
+            .remember("The sky is blue today", &[], None, Some("dedup-off"))
+            .unwrap();
+        let id3 = uteke
+            .remember("The sky is blue today.", &[], None, Some("dedup-off"))
+            .unwrap();
+        assert_ne!(id1, id2, "dedup = false must store a duplicate as a new memory");
+        assert_ne!(id2, id3);
+        for (id, text) in [
+            (&id1, "The sky is blue today"),
+            (&id2, "The sky is blue today"),
+            (&id3, "The sky is blue today."),
+        ] {
+            assert_eq!(uteke.get_by_id(id).unwrap().unwrap().content, text);
+        }
     }
 
     #[test]
