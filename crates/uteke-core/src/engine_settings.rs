@@ -25,6 +25,8 @@ pub struct EngineSettings {
     pub rooms: crate::room_naming::RoomNamingSettings,
     /// `[doc_similarity]` (#1730): thresholds of document similarity.
     pub doc_similarity: crate::doc_similarity::DocSimilaritySettings,
+    /// `[output]`: lean MCP results, off by default.
+    pub output: crate::output_settings::OutputSettings,
 }
 
 impl EngineSettings {
@@ -77,6 +79,7 @@ impl Uteke {
         self.set_capture_settings(settings.capture);
         self.set_room_naming_settings(settings.rooms);
         self.set_doc_similarity_settings(settings.doc_similarity);
+        self.set_output_settings(settings.output);
         if settings.embed_fallback.is_configured() {
             self.set_fallback_settings(settings.embed_fallback.clone());
         }

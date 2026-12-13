@@ -100,6 +100,7 @@ pub mod engine_settings;
 mod isolation_tests;
 pub mod list_exec;
 pub mod open_config;
+pub mod output_settings;
 mod orphans;
 pub mod provenance;
 mod recall_cache;
@@ -761,6 +762,9 @@ pub struct Uteke {
     /// `[write]` and `[import]` write-safety switches. Upstream behaviour by
     /// default; a binary sets them from its config, where they are required.
     write_safety: write_safety::WriteSafety,
+    /// `[output]`: how the MCP tools render results. Set by
+    /// `apply_settings`; upstream output by default.
+    output_settings: output_settings::OutputSettings,
     /// Recall cache — avoids redundant embedding computation for repeated queries.
     recall_cache: recall_cache::RecallCache,
     /// While non-zero, recalls do not touch what they return (access count,
@@ -1227,6 +1231,7 @@ impl Uteke {
             room_naming_settings: room_naming::RoomNamingSettings::default(),
             doc_similarity_settings: doc_similarity::DocSimilaritySettings::default(),
             write_safety: write_safety::WriteSafety::default(),
+            output_settings: output_settings::OutputSettings::default(),
             embed_cache_path,
         }
     }

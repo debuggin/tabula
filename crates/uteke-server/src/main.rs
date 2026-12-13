@@ -312,6 +312,7 @@ fn main() {
                 "Write safety: auto_link={}, dedup={}, content_edges={}, import dedup_content={}",
                 ws.auto_link, ws.write_dedup, ws.content_edges, ws.import_dedup_content,
             );
+            info!("Output: lean={}", u.output_settings().lean);
             let rb = u.salience_recency_config();
             info!(
                 "Recall boost: salience={}, recency={}",
