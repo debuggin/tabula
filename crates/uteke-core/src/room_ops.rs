@@ -319,8 +319,9 @@ impl crate::Uteke {
     /// similarity-like but not guaranteed to share a scale (#1391), so treat
     /// small thresholds as a coarse floor rather than an exact cut.
     ///
-    /// `tags` keeps a memory when it carries AT LEAST ONE of the given tags
-    /// (same semantics as the tag filter of `recall`). The filter runs before
+    /// `tags` keeps a memory when it carries AT LEAST ONE of the given tags,
+    /// or every one of them under `tags_match = all` (the same mode as the
+    /// tag filter of `recall`, [`Uteke::tags_match_now`]). The filter runs before
     /// the final truncation, so `limit` counts matching memories.
     pub fn recall_room_semantic_filtered(
         &self,
@@ -410,11 +411,8 @@ impl crate::Uteke {
             results.retain(|sr| sr.score >= min_score);
         }
         if let Some(filter) = tags.filter(|t| !t.is_empty()) {
-            results.retain(|sr| {
-                filter
-                    .iter()
-                    .any(|ft| sr.memory.tags.iter().any(|t| t == ft))
-            });
+            let mode = self.tags_match_now();
+            results.retain(|sr| mode.matches(filter, &sr.memory.tags));
         }
 
         // 6. Sort by score descending

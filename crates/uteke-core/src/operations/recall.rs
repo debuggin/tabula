@@ -119,9 +119,9 @@ impl crate::Uteke {
 
                 // Apply tag filter
                 if let Some(filter_tags) = tags_filter {
-                    let has_tag = filter_tags
-                        .iter()
-                        .any(|ft| memory.tags.iter().any(|t| t == ft));
+                    let has_tag = self
+                        .tags_match_now()
+                        .matches(filter_tags, &memory.tags);
                     if !has_tag {
                         continue;
                     }
@@ -233,7 +233,7 @@ impl crate::Uteke {
 
         if let Some(cached) = self
             .recall_cache
-            .get(query, cache_ns, limit, tags_filter, strategy)
+            .get(query, cache_ns, limit, tags_filter, self.tags_match_now(), strategy)
         {
             let mut results = cached;
             // Cache stores RAW (pre-boost) scores — re-apply salience/recency
@@ -276,7 +276,7 @@ impl crate::Uteke {
         results.truncate(boost_window);
         let raw = results.clone();
         self.recall_cache
-            .put(query, cache_ns, limit, tags_filter, strategy, raw);
+            .put(query, cache_ns, limit, tags_filter, self.tags_match_now(), strategy, raw);
 
         self.apply_salience_recency_boosts(&mut results, limit);
         if min_score > 0.0 {
@@ -502,9 +502,9 @@ impl crate::Uteke {
                 }
                 // Tag filter
                 if let Some(filter_tags) = tags_filter {
-                    let has_tag = filter_tags
-                        .iter()
-                        .any(|ft| memory.tags.iter().any(|t| t == ft));
+                    let has_tag = self
+                        .tags_match_now()
+                        .matches(filter_tags, &memory.tags);
                     if !has_tag {
                         return false;
                     }
@@ -620,9 +620,9 @@ impl crate::Uteke {
                 }
             }
             if let Some(filter_tags) = tags_filter {
-                let has_tag = filter_tags
-                    .iter()
-                    .any(|ft| memory.tags.iter().any(|t| t == ft));
+                let has_tag = self
+                    .tags_match_now()
+                    .matches(filter_tags, &memory.tags);
                 if !has_tag {
                     continue;
                 }
@@ -715,9 +715,7 @@ impl crate::Uteke {
             .into_iter()
             .filter(|memory| {
                 if let Some(filter_tags) = tags_filter {
-                    filter_tags
-                        .iter()
-                        .any(|ft| memory.tags.iter().any(|t| t == ft))
+                    self.tags_match_now().matches(filter_tags, &memory.tags)
                 } else {
                     true
                 }

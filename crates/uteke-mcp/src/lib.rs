@@ -309,7 +309,7 @@ fn handle_request(
             let mut tools = vec![
                 tool_remember(),
                 tool_recall_configured(uteke),
-                tool_search(),
+                tags_match_configured(uteke, tool_search()),
                 tool_list(),
                 tool_get_configured(uteke),
                 tool_provenance(),
@@ -348,7 +348,7 @@ fn handle_request(
                 tool_room_update(),
                 tool_room_memory_move(),
                 tool_room_link_memory(),
-                tool_room_recall(),
+                tags_match_configured(uteke, tool_room_recall()),
                 tool_room_memories(),
                 tool_room_stats(),
                 tool_room_search(),
@@ -519,13 +519,36 @@ fn tool_remember() -> Value {
 /// strategy the operator chose against.
 fn tool_recall_configured(uteke: &Uteke) -> Value {
     let configured = uteke.recall_settings().default_strategy.clone();
-    let mut tool = tool_recall();
+    let mut tool = tags_match_configured(uteke, tool_recall());
     let strategy = &mut tool["inputSchema"]["properties"]["strategy"];
     strategy["default"] = Value::String(configured.clone());
     strategy["description"] = Value::String(format!(
         "Recall strategy. Leave it out to use this server's configured default, '{configured}'. 'fusion' (weighted RRF of vector×1.7 + hybrid×1, #1123), 'hybrid' (vector+FTS5 via RRF), 'vector' (similarity only), 'fts5' (keyword only: exact ids, words or quotes), or 'graph' (hybrid + graph-signal reranking)"
     ));
     tool
+}
+
+/// A tool with a `tags_match` property as tools/list shows it: the documented
+/// default is this server's `[recall] tags_match`, so a client
+/// knows whether a tag list it passes is any-of or all-of.
+fn tags_match_configured(uteke: &Uteke, mut tool: Value) -> Value {
+    let configured = uteke.recall_settings().tags_match.as_str();
+    let prop = &mut tool["inputSchema"]["properties"]["tags_match"];
+    prop["default"] = Value::String(configured.to_string());
+    prop["description"] = Value::String(format!(
+        "How tags filter: 'any' keeps a memory with at least one of the tags, 'all' one with every tag. Leave it out to use this server's configured default, '{configured}'"
+    ));
+    tool
+}
+
+/// The `tags_match` argument of a call, if it names one. A value other than
+/// `any` or `all` is an error, never a silent default.
+fn decode_tags_match(args: &Value) -> Result<Option<uteke_core::tags_match::TagsMatch>, String> {
+    match &args["tags_match"] {
+        Value::Null => Ok(None),
+        Value::String(s) => uteke_core::tags_match::TagsMatch::parse(s).map(Some),
+        _ => Err("Invalid 'tags_match': expected 'any' or 'all'".to_string()),
+    }
 }
 
 fn tool_recall() -> Value {
@@ -539,6 +562,7 @@ fn tool_recall() -> Value {
                 "limit": { "type": "integer", "description": "Max results (default 10, at most 100; a larger value is capped at 100, a non-integer is an error)", "default": 10, "maximum": 100 },
                 "namespace": { "type": "string", "description": "DEPRECATED (prefer rooms, tags and author): Namespace to search (default: 'default')" },
                 "tags": { "type": "array", "items": { "type": "string" }, "description": "Filter by tags (optional)" },
+                "tags_match": { "type": "string", "enum": ["any", "all"], "description": "How tags filter: 'any' keeps a memory with at least one of the tags, 'all' one with every tag (default: the server's [recall] tags_match, 'any' unless configured)" },
                 "min_score": { "type": "number", "description": "Minimum similarity score 0..1 (default: 0.0)" },
                 "type": { "type": "string", "enum": ["all", "memory", "doc"], "description": "Search type: 'all' (default, unified), 'memory', or 'doc'" },
                 "strategy": { "type": "string", "enum": ["fusion", "hybrid", "vector", "fts5", "graph"], "description": "Recall strategy: 'fusion' (default since 0.16.0, weighted RRF of vector×1.7 + hybrid×1, #1123), 'hybrid' (vector+FTS5 via RRF), 'vector' (similarity only), 'fts5' (keyword only), or 'graph' (hybrid + graph-signal reranking)", "default": "fusion" },
@@ -824,7 +848,8 @@ fn tool_search() -> Value {
                 "query": { "type": "string", "description": "Keywords to search for" },
                 "limit": { "type": "integer", "description": "Max results (default 10)", "default": 10 },
                 "namespace": { "type": "string", "description": "DEPRECATED (prefer rooms, tags and author): Namespace (optional)" },
-                "tags": { "type": "array", "items": { "type": "string" }, "description": "Filter by tags (optional)" }
+                "tags": { "type": "array", "items": { "type": "string" }, "description": "Filter by tags (optional)" },
+                "tags_match": { "type": "string", "enum": ["any", "all"], "description": "How tags filter: 'any' keeps a memory with at least one of the tags, 'all' one with every tag (default: the server's [recall] tags_match, 'any' unless configured)" }
             },
             "required": ["query"]
         }
@@ -1107,7 +1132,8 @@ fn tool_room_recall() -> Value {
                 "query": { "type": "string", "description": "Search query" },
                 "limit": { "type": "integer", "description": "Max results (default 5)", "default": 5 },
                 "min_score": { "type": "number", "description": "Minimum score; weaker results are dropped (default 0.0)" },
-                "tags": { "type": "array", "items": { "type": "string" }, "description": "Keep only memories that carry at least one of these tags (optional)" },
+                "tags": { "type": "array", "items": { "type": "string" }, "description": "Keep only memories that carry at least one of these tags, or every one under tags_match 'all' (optional)" },
+                "tags_match": { "type": "string", "enum": ["any", "all"], "description": "How tags filter: 'any' keeps a memory with at least one of the tags, 'all' one with every tag (default: the server's [recall] tags_match, 'any' unless configured)" },
                 "pack": { "type": "boolean", "description": "Return a budgeted context pack (#1281): {selected, skipped, budget_used, budget_chars} instead of a bare list. Deterministic, LLM-free, rank-order preserving. Pair with budget_chars and exclude_ids.", "default": false },
                 "budget_chars": { "type": "integer", "description": "Character budget for pack mode (default 4000).", "default": 4000 },
                 "exclude_ids": { "type": "array", "items": { "type": "string" }, "description": "Memory IDs already injected this turn; excluded from the pack and reported as skipped[reason=excluded]." },
@@ -1743,7 +1769,7 @@ pub fn decode_recall_args(args: &Value) -> Result<uteke_core::RecallRequest, Str
 
 fn exec_recall(uteke: &Uteke, args: &Value) -> Result<ToolResult, String> {
     reject_unknown_args(&tool_recall(), args, &["full_ids"])?;
-    let mut req = decode_recall_args(args)?;
+    let mut req = decode_recall_args(args)?.with_tags_match(decode_tags_match(args)?);
     // The documented MCP default is memories and documents; the shared
     // execution treats an absent type as memory-only, so name it here. Explain
     // is memory-only and keeps its type absent.
@@ -2508,6 +2534,7 @@ fn exec_stats(uteke: &Uteke, args: &Value) -> Result<ToolResult, String> {
 
 fn exec_search(uteke: &Uteke, args: &Value) -> Result<ToolResult, String> {
     let query = args["query"].as_str().ok_or("Missing 'query'")?;
+    let _tags_match = uteke_core::tags_match::TagsMatchScope::enter(decode_tags_match(args)?);
     let limit = args["limit"].as_u64().unwrap_or(10) as usize;
     let namespace = args["namespace"].as_str();
 
@@ -3264,6 +3291,7 @@ fn format_room_recall_lines(results: &[uteke_core::SearchResult], full_ids: bool
 fn exec_room_recall(uteke: &Uteke, args: &Value) -> Result<ToolResult, String> {
     let room_id = args["room_id"].as_str().ok_or("Missing 'room_id'")?;
     let query = args["query"].as_str().ok_or("Missing 'query'")?;
+    let _tags_match = uteke_core::tags_match::TagsMatchScope::enter(decode_tags_match(args)?);
     let a = parse_room_recall_args(args);
     let tag_refs: Vec<&str> = a.tags.iter().map(String::as_str).collect();
     let tags = (!tag_refs.is_empty()).then_some(tag_refs.as_slice());
@@ -7210,6 +7238,104 @@ mod lean_output_tests {
             let list = handle_request(&u, "tools/list", None, Access::ReadOnly).unwrap();
             let get = list["tools"].as_array().unwrap().iter().find(|t| t["name"] == "uteke_get").unwrap().clone();
             assert_eq!(get["inputSchema"]["properties"]["full_ids"].is_object(), lean, "{get}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tags_match_tests {
+    use super::*;
+    use uteke_core::tags_match::TagsMatch;
+    use uteke_core::test_support::open_keyword;
+    use uteke_core::{EngineSettings, Uteke};
+
+    /// Three "borrowing" memories: one tagged a and b, one only a, one only b.
+    fn store(default: TagsMatch) -> Uteke {
+        let mut u = open_keyword();
+        u.set_write_safety(uteke_core::write_safety::WriteSafety::VERBATIM);
+        u.remember_detailed("borrowing both tags", &["a", "b"], None, None).unwrap();
+        u.remember_detailed("borrowing only a", &["a"], None, None).unwrap();
+        u.remember_detailed("borrowing only b", &["b"], None, None).unwrap();
+        let mut e = EngineSettings::default();
+        e.recall.tags_match = default;
+        u.apply_settings(&e);
+        u
+    }
+
+    fn call(u: &Uteke, tool: &str, args: Value) -> Value {
+        let params = serde_json::json!({"name": tool, "arguments": args});
+        handle_request(u, "tools/call", Some(params), Access::Full).unwrap()
+    }
+
+    fn hits(v: &Value) -> Vec<&'static str> {
+        assert_ne!(v["isError"], true, "{v}");
+        let t = v["content"][0]["text"].as_str().unwrap();
+        ["borrowing both tags", "borrowing only a", "borrowing only b"]
+            .into_iter()
+            .filter(|c| t.contains(c))
+            .collect()
+    }
+
+    fn recall(u: &Uteke, extra: Value) -> Value {
+        let mut args = serde_json::json!({"query": "borrowing", "strategy": "fts5", "type": "memory", "tags": ["a", "b"]});
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        call(u, "uteke_recall", args)
+    }
+
+    fn search(u: &Uteke, extra: Value) -> Value {
+        let mut args = serde_json::json!({"query": "borrowing", "tags": ["a", "b"]});
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        call(u, "uteke_search", args)
+    }
+
+    #[test]
+    fn tags_match_off_by_default_keeps_any_of() {
+        let u = store(TagsMatch::default());
+        assert_eq!(hits(&recall(&u, serde_json::json!({}))).len(), 3);
+        assert_eq!(hits(&search(&u, serde_json::json!({}))).len(), 3);
+    }
+
+    #[test]
+    fn tags_match_all_from_config_keeps_only_memories_with_every_tag() {
+        let u = store(TagsMatch::All);
+        assert_eq!(hits(&recall(&u, serde_json::json!({}))), ["borrowing both tags"]);
+        assert_eq!(hits(&search(&u, serde_json::json!({}))), ["borrowing both tags"]);
+        // A single tag is the same under both modes.
+        let one = recall(&u, serde_json::json!({"tags": ["a"]}));
+        assert_eq!(hits(&one), ["borrowing both tags", "borrowing only a"]);
+    }
+
+    #[test]
+    fn tags_match_on_a_call_overrides_the_config_for_that_call_only() {
+        let u = store(TagsMatch::Any);
+        assert_eq!(hits(&recall(&u, serde_json::json!({"tags_match": "all"}))), ["borrowing both tags"]);
+        assert_eq!(hits(&search(&u, serde_json::json!({"tags_match": "all"}))), ["borrowing both tags"]);
+        // The next call without it is any-of again (the scope ended, the
+        // recall cache keys the mode).
+        assert_eq!(hits(&recall(&u, serde_json::json!({}))).len(), 3);
+        assert_eq!(hits(&search(&u, serde_json::json!({}))).len(), 3);
+        let u = store(TagsMatch::All);
+        assert_eq!(hits(&recall(&u, serde_json::json!({"tags_match": "any"}))).len(), 3);
+    }
+
+    #[test]
+    fn tags_match_rejects_an_unknown_value() {
+        let u = store(TagsMatch::Any);
+        for v in [recall(&u, serde_json::json!({"tags_match": "some"})), search(&u, serde_json::json!({"tags_match": 1}))] {
+            assert_eq!(v["isError"], true, "{v}");
+            assert!(v["content"][0]["text"].as_str().unwrap().contains("'any' or 'all'"), "{v}");
+        }
+    }
+
+    #[test]
+    fn tags_match_tools_list_shows_the_configured_default() {
+        for mode in [TagsMatch::Any, TagsMatch::All] {
+            let u = store(mode);
+            let list = handle_request(&u, "tools/list", None, Access::Full).unwrap();
+            for name in ["uteke_recall", "uteke_search", "uteke_room_recall"] {
+                let t = list["tools"].as_array().unwrap().iter().find(|t| t["name"] == name).unwrap();
+                assert_eq!(t["inputSchema"]["properties"]["tags_match"]["default"], mode.as_str(), "{t}");
+            }
         }
     }
 }

@@ -79,9 +79,10 @@ impl RecallCache {
         namespace: Option<&str>,
         limit: usize,
         tags_filter: Option<&[&str]>,
+        tags_match: crate::tags_match::TagsMatch,
         strategy: RecallStrategy,
     ) -> Option<Vec<SearchResult>> {
-        let key = self.make_key(query, namespace, limit, tags_filter, strategy);
+        let key = self.make_key(query, namespace, limit, tags_filter, tags_match, strategy);
         let mut entries = self.entries.lock().ok()?;
 
         if let Some(entry) = entries.get(&key) {
@@ -108,10 +109,11 @@ impl RecallCache {
         namespace: Option<&str>,
         limit: usize,
         tags_filter: Option<&[&str]>,
+        tags_match: crate::tags_match::TagsMatch,
         strategy: RecallStrategy,
         results: Vec<SearchResult>,
     ) {
-        let key = self.make_key(query, namespace, limit, tags_filter, strategy);
+        let key = self.make_key(query, namespace, limit, tags_filter, tags_match, strategy);
         if let Ok(mut entries) = self.entries.lock() {
             // Evict expired entries first
             let now = Instant::now();
@@ -173,6 +175,7 @@ impl RecallCache {
         namespace: Option<&str>,
         limit: usize,
         tags_filter: Option<&[&str]>,
+        tags_match: crate::tags_match::TagsMatch,
         strategy: RecallStrategy,
     ) -> CacheKey {
         use std::collections::hash_map::DefaultHasher;
@@ -186,6 +189,8 @@ impl RecallCache {
                 t.hash(&mut hasher);
                 0u8.hash(&mut hasher); // separator: terminates each tag in the hash stream
             }
+            // The same tags filter keeps different memories under any and all.
+            tags_match.as_str().hash(&mut hasher);
         }
         CacheKey {
             query_hash: hasher.finish(),
@@ -199,6 +204,16 @@ impl RecallCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tags_match::TagsMatch;
+
+    #[test]
+    fn the_same_tags_under_any_and_all_are_different_cache_entries() {
+        let cache = RecallCache::new(RecallCacheConfig::default());
+        let tags: &[&str] = &["a", "b"];
+        cache.put("q", None, 5, Some(tags), TagsMatch::Any, RecallStrategy::Vector, vec![]);
+        assert!(cache.get("q", None, 5, Some(tags), TagsMatch::Any, RecallStrategy::Vector).is_some());
+        assert!(cache.get("q", None, 5, Some(tags), TagsMatch::All, RecallStrategy::Vector).is_none());
+    }
 
     #[test]
     fn test_cache_put_get() {
@@ -247,7 +262,7 @@ mod tests {
                     Some("default"),
                     5,
                     None,
-                    RecallStrategy::Vector
+                    TagsMatch::Any, RecallStrategy::Vector
                 )
                 .is_none()
         );
@@ -258,7 +273,7 @@ mod tests {
             Some("default"),
             5,
             None,
-            RecallStrategy::Vector,
+            TagsMatch::Any, RecallStrategy::Vector,
             results.clone(),
         );
         let cached = cache.get(
@@ -266,7 +281,7 @@ mod tests {
             Some("default"),
             5,
             None,
-            RecallStrategy::Vector,
+            TagsMatch::Any, RecallStrategy::Vector,
         );
         assert!(cached.is_some());
         assert_eq!(cached.unwrap().len(), 1);
@@ -279,7 +294,7 @@ mod tests {
                     Some("default"),
                     5,
                     None,
-                    RecallStrategy::Hybrid
+                    TagsMatch::Any, RecallStrategy::Hybrid
                 )
                 .is_none()
         );
@@ -302,7 +317,7 @@ mod tests {
             Some("ns1"),
             5,
             None,
-            RecallStrategy::Vector,
+            TagsMatch::Any, RecallStrategy::Vector,
             results.clone(),
         );
         cache.put(
@@ -310,19 +325,19 @@ mod tests {
             Some("ns2"),
             5,
             None,
-            RecallStrategy::Vector,
+            TagsMatch::Any, RecallStrategy::Vector,
             results.clone(),
         );
 
         cache.invalidate_namespace("ns1");
         assert!(
             cache
-                .get("query", Some("ns1"), 5, None, RecallStrategy::Vector)
+                .get("query", Some("ns1"), 5, None, TagsMatch::Any, RecallStrategy::Vector)
                 .is_none()
         );
         assert!(
             cache
-                .get("query", Some("ns2"), 5, None, RecallStrategy::Vector)
+                .get("query", Some("ns2"), 5, None, TagsMatch::Any, RecallStrategy::Vector)
                 .is_some()
         );
     }
@@ -344,7 +359,7 @@ mod tests {
             Some("default"),
             5,
             None,
-            RecallStrategy::Vector,
+            TagsMatch::Any, RecallStrategy::Vector,
             vec![],
         );
 
@@ -352,7 +367,7 @@ mod tests {
         // Mutant (<=) would still return the cached entry.
         assert!(
             cache
-                .get("query", Some("default"), 5, None, RecallStrategy::Vector)
+                .get("query", Some("default"), 5, None, TagsMatch::Any, RecallStrategy::Vector)
                 .is_none(),
             "ttl_secs=0 should expire immediately"
         );
@@ -374,7 +389,7 @@ mod tests {
             Some("default"),
             5,
             None,
-            RecallStrategy::Vector,
+            TagsMatch::Any, RecallStrategy::Vector,
             vec![],
         );
         cache.put(
@@ -382,20 +397,20 @@ mod tests {
             Some("default"),
             5,
             None,
-            RecallStrategy::Vector,
+            TagsMatch::Any, RecallStrategy::Vector,
             vec![],
         );
 
         // Both should be present
         assert!(
             cache
-                .get("q1", Some("default"), 5, None, RecallStrategy::Vector)
+                .get("q1", Some("default"), 5, None, TagsMatch::Any, RecallStrategy::Vector)
                 .is_some(),
             "q1 should be cached"
         );
         assert!(
             cache
-                .get("q2", Some("default"), 5, None, RecallStrategy::Vector)
+                .get("q2", Some("default"), 5, None, TagsMatch::Any, RecallStrategy::Vector)
                 .is_some(),
             "q2 should be cached"
         );
@@ -406,19 +421,19 @@ mod tests {
             Some("default"),
             5,
             None,
-            RecallStrategy::Vector,
+            TagsMatch::Any, RecallStrategy::Vector,
             vec![],
         );
 
         assert!(
             cache
-                .get("q1", Some("default"), 5, None, RecallStrategy::Vector)
+                .get("q1", Some("default"), 5, None, TagsMatch::Any, RecallStrategy::Vector)
                 .is_none(),
             "q1 should be evicted (FIFO)"
         );
         assert!(
             cache
-                .get("q3", Some("default"), 5, None, RecallStrategy::Vector)
+                .get("q3", Some("default"), 5, None, TagsMatch::Any, RecallStrategy::Vector)
                 .is_some(),
             "q3 should be cached"
         );
@@ -436,13 +451,13 @@ mod tests {
             Some("default"),
             5,
             None,
-            RecallStrategy::Vector,
+            TagsMatch::Any, RecallStrategy::Vector,
             vec![],
         );
         cache.clear();
         assert!(
             cache
-                .get("query", Some("default"), 5, None, RecallStrategy::Vector)
+                .get("query", Some("default"), 5, None, TagsMatch::Any, RecallStrategy::Vector)
                 .is_none()
         );
     }
@@ -450,15 +465,15 @@ mod tests {
     #[test]
     fn an_all_namespaces_query_never_shares_a_key_with_a_namespace_called_all() {
         let cache = RecallCache::new(RecallCacheConfig::default());
-        cache.put("q", None, 5, None, RecallStrategy::Vector, vec![]);
+        cache.put("q", None, 5, None, TagsMatch::Any, RecallStrategy::Vector, vec![]);
         assert!(
             cache
-                .get("q", None, 5, None, RecallStrategy::Vector)
+                .get("q", None, 5, None, TagsMatch::Any, RecallStrategy::Vector)
                 .is_some()
         );
         assert!(
             cache
-                .get("q", Some("all"), 5, None, RecallStrategy::Vector)
+                .get("q", Some("all"), 5, None, TagsMatch::Any, RecallStrategy::Vector)
                 .is_none(),
             "a namespace named all is not an all-namespaces query"
         );
@@ -466,7 +481,7 @@ mod tests {
         cache.invalidate_namespace("ns1");
         assert!(
             cache
-                .get("q", None, 5, None, RecallStrategy::Vector)
+                .get("q", None, 5, None, TagsMatch::Any, RecallStrategy::Vector)
                 .is_none()
         );
     }

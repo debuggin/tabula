@@ -39,6 +39,10 @@ pub struct RecallSettings {
     /// Applied post-RRF as an additive signal based on query-content token
     /// overlap. 0.0 disables (default); 0.10-0.15 recommended.
     pub jaccard_weight: f32,
+    /// How a tag filter matches when a request does not say:
+    /// `any` (default, upstream) keeps a memory with one of the tags, `all`
+    /// one with every tag. Used by recall, search and room recall.
+    pub tags_match: crate::tags_match::TagsMatch,
 }
 
 impl Default for RecallSettings {
@@ -53,6 +57,7 @@ impl Default for RecallSettings {
             salience_weight: 0.15,
             recency_weight: 0.15,
             jaccard_weight: 0.0,
+            tags_match: crate::tags_match::TagsMatch::Any,
         }
     }
 }

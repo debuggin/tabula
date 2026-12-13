@@ -191,6 +191,10 @@ pub struct RecallRequest {
     /// (`--where key=value`). Memory-only. Not a wire field: set with
     /// [`Self::with_where`].
     pub where_eq: Option<(String, String)>,
+    /// How the tag filter matches for this request; `None` = the engine's
+    /// `[recall] tags_match`. Not a wire field: set with
+    /// [`Self::with_tags_match`].
+    pub tags_match: Option<crate::tags_match::TagsMatch>,
     // Kept raw: each is validated at the point the surface first needs it,
     // which is later than the fields above and not at all on some paths
     // (an invalid `search_type` is ignored next to `at`).
@@ -265,6 +269,7 @@ impl RecallRequest {
             recency: None,
             related_depth: None,
             where_eq: None,
+            tags_match: None,
             search_type: input.search_type,
             strategy: input.strategy,
         })
@@ -288,6 +293,13 @@ impl RecallRequest {
     pub fn with_salience_recency(mut self, salience: Option<bool>, recency: Option<bool>) -> Self {
         self.salience = salience;
         self.recency = recency;
+        self
+    }
+
+    /// Match the tag filter with `mode` for this request only.
+    #[must_use]
+    pub fn with_tags_match(mut self, mode: Option<crate::tags_match::TagsMatch>) -> Self {
+        self.tags_match = mode;
         self
     }
 

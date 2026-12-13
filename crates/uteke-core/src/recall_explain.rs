@@ -229,10 +229,7 @@ impl Uteke {
                                 }
                             }
                             if let Some(filter_tags) = tags_filter {
-                                if !filter_tags
-                                    .iter()
-                                    .any(|ft| memory.tags.iter().any(|t| t == ft))
-                                {
+                                if !self.tags_match_now().matches(filter_tags, &memory.tags) {
                                     return false;
                                 }
                             }

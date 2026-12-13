@@ -313,6 +313,7 @@ fn main() {
                 ws.auto_link, ws.write_dedup, ws.content_edges, ws.import_dedup_content,
             );
             info!("Output: lean={}", u.output_settings().lean);
+            info!("Recall: tags_match={}", u.recall_settings().tags_match.as_str());
             let rb = u.salience_recency_config();
             info!(
                 "Recall boost: salience={}, recency={}",

@@ -117,6 +117,7 @@ pub mod room_search;
 pub mod rooms_segments;
 pub mod salience_recency;
 pub mod structural_export;
+pub mod tags_match;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support;

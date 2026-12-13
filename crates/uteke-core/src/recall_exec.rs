@@ -71,6 +71,7 @@ impl Uteke {
         defaults: RecallDefaults<'_>,
     ) -> Result<RecallOutput, Error> {
         let _boost = crate::salience_recency::BoostScope::enter(self.request_boost(req, defaults));
+        let _tags_match = crate::tags_match::TagsMatchScope::enter(req.tags_match);
         let mut output = self.run_recall_unrooted(req, defaults)?;
         match &mut output {
             RecallOutput::Explained(items) => self.attach_rooms_explained(items)?,

@@ -102,7 +102,7 @@ impl crate::Uteke {
             .into_iter()
             .filter(|m| memory_existed_at(m, point_in_time))
             .filter(|m| {
-                tags_filter.is_none_or(|ft| ft.iter().any(|f| m.tags.iter().any(|t| t == f)))
+                tags_filter.is_none_or(|ft| self.tags_match_now().matches(ft, &m.tags))
             })
             .filter(|m| {
                 meta_is(m, "entity", entity_filter) && meta_is(m, "category", category_filter)
