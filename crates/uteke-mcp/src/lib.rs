@@ -267,7 +267,7 @@ fn handle_request(
         "tools/list" => {
             let mut tools = vec![
                 tool_remember(),
-                tool_recall(),
+                tool_recall_configured(uteke),
                 tool_search(),
                 tool_list(),
                 tool_get(),
@@ -468,6 +468,20 @@ fn tool_remember() -> Value {
             "required": ["content"]
         }
     })
+}
+
+/// uteke_recall as tools/list shows it: the strategy's documented default is the one this server applies when a
+/// call names none (`[recall] default_strategy`), not the built-in fusion, so a client is never told to pass a
+/// strategy the operator chose against.
+fn tool_recall_configured(uteke: &Uteke) -> Value {
+    let configured = uteke.recall_settings().default_strategy.clone();
+    let mut tool = tool_recall();
+    let strategy = &mut tool["inputSchema"]["properties"]["strategy"];
+    strategy["default"] = Value::String(configured.clone());
+    strategy["description"] = Value::String(format!(
+        "Recall strategy. Leave it out to use this server's configured default, '{configured}'. 'fusion' (weighted RRF of vector×1.7 + hybrid×1, #1123), 'hybrid' (vector+FTS5 via RRF), 'vector' (similarity only), 'fts5' (keyword only: exact ids, words or quotes), or 'graph' (hybrid + graph-signal reranking)"
+    ));
+    tool
 }
 
 fn tool_recall() -> Value {
@@ -5456,6 +5470,26 @@ mod recall_settings_mcp_tests {
     fn recall(u: &Uteke, args: Value) -> String {
         match &exec_recall(u, &args).unwrap().content[0] {
             McpContent::Text { text, .. } => text.clone(),
+        }
+    }
+
+    #[test]
+    fn tools_list_documents_the_configured_default_strategy() {
+        for configured in ["vector", "fts5"] {
+            let u = store(|e| e.recall.default_strategy = configured.into());
+            let list = handle_request(&u, "tools/list", None, Access::ReadOnly).unwrap();
+            let recall = list["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == "uteke_recall")
+                .unwrap()
+                .clone();
+            let strategy = &recall["inputSchema"]["properties"]["strategy"];
+            assert_eq!(strategy["default"], configured, "{strategy}");
+            let text = strategy["description"].as_str().unwrap();
+            assert!(text.contains(&format!("configured default, '{configured}'")), "{text}");
+            assert!(!text.contains("default since"), "{text}");
         }
     }
 
