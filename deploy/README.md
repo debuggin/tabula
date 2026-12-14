@@ -7,7 +7,7 @@ behaves as upstream does. This folder holds everything needed to build, run and 
 | Path | What it is |
 |---|---|
 | `Dockerfile` | Stages: source (the pinned commit, fetched from the repository), test, build, final (the digest-pinned upstream image with the three binaries replaced and the guard in front) |
-| `build.sh` | `UTEKE_TAG=<image> sh build.sh <commit>`: runs the test stage, then builds the image. The only input is the commit; nothing is read from a local checkout |
+| `build.sh` | `sh build.sh <commit>`: runs the test stage, then builds the image `uteke:<upstream version>-<12-character commit>`. The only input is the commit; nothing is read from a local checkout |
 | `guard-entrypoint.sh` | The container entrypoint. It refuses to start unless every setting that could rewrite, merge, age, prune or redact a memory is off |
 | `uteke.toml` | The server config; `config_sync.sh` copies it into the volume `memstore-uteke-live-config`, mounted read-only at `/data/uteke.toml` |
 | `run_live.sh`, `config_sync.sh` | Start the live server; copy the config into its volume |
@@ -93,7 +93,7 @@ To change Uteke, commit on this branch, push it, and build the new commit with `
 ## Building
 
 ```sh
-UTEKE_TAG=<image name> sh deploy/build.sh <full commit>
+sh deploy/build.sh <full commit>
 ```
 
 The Dockerfile reaches the Docker daemon on stdin with no build context. Its source stage fetches the commit from
@@ -103,9 +103,13 @@ the build:
 - `cargo test -p uteke-core --lib` with `write_safety recall_boost open_config auto_link dedup content_edges import_dedup_content wire_edges output_lean tags_match recall_cache tools_settings`;
 - `cargo test -p uteke-mcp --lib` with `link_ tools_list_documents_the_configured_default_strategy read_only_tools_list_is_exactly_the_read_tools lean_ tags_match_ tools_related_amend_tests`.
 
-The image is labelled with the commit (`org.opencontainers.image.revision`). Pin the container to the image id.
-Building again under the same tag retags it, and the old id leaves the image list once nothing tags it, so give a
-build that will go live a new tag: `backup.sh` serves its restore check with the live container's image.
+**Image names.** Every image is named `uteke:<upstream version>-<first 12 characters of the commit>`, for example
+`uteke:0.24.2-073d48a1ce3e`, and labelled with the full commit (`org.opencontainers.image.revision`). One commit
+gives one tag, and `build.sh` refuses to build a tag that already exists, so a tag always names one image and an
+old image is never retagged away from a running container. The upstream version is `UPSTREAM_VERSION` in
+`build.sh`; change it together with the Dockerfile's upstream pins. `backup.sh` serves its restore check with the
+image the live container was started with, by that name, and refuses if the tag no longer names the image the live
+container runs.
 
 ## Running
 
@@ -118,9 +122,9 @@ streams. Run the scripts on the Docker host (inside WSL on Windows), through its
 | `memstore-uteke-live-config` | one file, `uteke.toml`, root-owned 0444, mounted read-only over `/data/uteke.toml` (`volume-subpath`) |
 | `memstore-uteke-backups` | the volume copy of every backup |
 
-- **Start:** `UTEKE_CREDENTIALS=<folder> sh run_live.sh <image id>`. The folder holds `live-token-rw.txt` and `live-token-ro.txt` (the write and read-only bearer tokens); keep it outside any repository. The script refuses when a container named `memstore-uteke-live` exists. It mounts the two live volumes and binds 127.0.0.1:8769 to 8767.
+- **Start:** `UTEKE_CREDENTIALS=<folder> sh run_live.sh uteke:<tag>`. The image is given by its name and tag, never by a bare id, so `docker ps` shows the name; the script refuses anything else and a tag that does not exist, and prints the image id it started. The folder holds `live-token-rw.txt` and `live-token-ro.txt` (the write and read-only bearer tokens); keep it outside any repository. The script refuses when a container named `memstore-uteke-live` exists. It mounts the two live volumes and binds 127.0.0.1:8769 to 8767.
 - **Config change:** edit `uteke.toml`, run `sh config_sync.sh`, then restart the server (`docker stop memstore-uteke-live && docker rm memstore-uteke-live`, then `run_live.sh`). `backup.sh` fails while the volume's copy differs from `uteke.toml`.
-- **New image over the same data:** the same stop, rm and `run_live.sh` with the new image id.
+- **New image over the same data:** the same stop, rm and `run_live.sh` with the new image's name and tag.
 
 The config sets two upstream keys as well, and the guard requires both:
 - `[recall] default_strategy = "vector"`, the strategy measured best on the store this was tuned on;

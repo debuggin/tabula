@@ -65,7 +65,16 @@ finish() {
 trap finish EXIT
 remove_throwaway
 
-IMAGE=$(docker inspect -f '{{.Image}}' "$LIVE")
+# The throwaway server runs the live container's image, by the name:tag the live container was started with;
+# the tag must still name the image the live container runs.
+IMAGE=$(docker inspect -f '{{.Config.Image}}' "$LIVE")
+LIVE_ID=$(docker inspect -f '{{.Image}}' "$LIVE")
+TAG_ID=$(docker image inspect "$IMAGE" --format '{{.Id}}' 2>/dev/null) || TAG_ID=missing
+echo "-- image $IMAGE ($LIVE_ID)"
+if [ "$TAG_ID" != "$LIVE_ID" ]; then
+  echo "image: $LIVE runs $LIVE_ID but $IMAGE is $TAG_ID; start $LIVE with run_live.sh uteke:<tag> of a build.sh image"
+  exit 1
+fi
 
 echo "-- config"
 want=$(sha256sum "$TOOLS/uteke.toml" | cut -d' ' -f1)
