@@ -313,6 +313,8 @@ fn main() {
                 ws.auto_link, ws.write_dedup, ws.content_edges, ws.import_dedup_content,
             );
             info!("Output: lean={}", u.output_settings().lean);
+            let tools = u.tools_settings();
+            info!("Tools: related={}, amend={}", tools.related, tools.amend);
             info!("Recall: tags_match={}", u.recall_settings().tags_match.as_str());
             let rb = u.salience_recency_config();
             info!(

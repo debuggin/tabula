@@ -34,6 +34,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dirs = "7"
 uuid = "1"
+# `[tools] related`: the entity-tag hash of a long entity name.
+sha1 = "0.11"
 
 [dev-dependencies]
 uuid = { version = "1", features = ["v4"] }

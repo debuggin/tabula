@@ -101,6 +101,7 @@ mod isolation_tests;
 pub mod list_exec;
 pub mod open_config;
 pub mod output_settings;
+pub mod tools_settings;
 mod orphans;
 pub mod provenance;
 mod recall_cache;
@@ -766,6 +767,9 @@ pub struct Uteke {
     /// `[output]`: how the MCP tools render results. Set by
     /// `apply_settings`; upstream output by default.
     output_settings: output_settings::OutputSettings,
+    /// `[tools]`: which extra MCP tools are offered. Set by
+    /// `apply_settings`; none by default.
+    tools_settings: tools_settings::ToolsSettings,
     /// Recall cache — avoids redundant embedding computation for repeated queries.
     recall_cache: recall_cache::RecallCache,
     /// While non-zero, recalls do not touch what they return (access count,
@@ -1233,6 +1237,7 @@ impl Uteke {
             doc_similarity_settings: doc_similarity::DocSimilaritySettings::default(),
             write_safety: write_safety::WriteSafety::default(),
             output_settings: output_settings::OutputSettings::default(),
+            tools_settings: tools_settings::ToolsSettings::default(),
             embed_cache_path,
         }
     }

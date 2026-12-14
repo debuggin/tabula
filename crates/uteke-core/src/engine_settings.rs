@@ -27,6 +27,8 @@ pub struct EngineSettings {
     pub doc_similarity: crate::doc_similarity::DocSimilaritySettings,
     /// `[output]`: lean MCP results, off by default.
     pub output: crate::output_settings::OutputSettings,
+    /// `[tools]`: extra MCP tools, each off by default.
+    pub tools: crate::tools_settings::ToolsSettings,
 }
 
 impl EngineSettings {
@@ -80,6 +82,7 @@ impl Uteke {
         self.set_room_naming_settings(settings.rooms);
         self.set_doc_similarity_settings(settings.doc_similarity);
         self.set_output_settings(settings.output);
+        self.set_tools_settings(settings.tools);
         if settings.embed_fallback.is_configured() {
             self.set_fallback_settings(settings.embed_fallback.clone());
         }

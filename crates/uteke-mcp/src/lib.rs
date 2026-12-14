@@ -105,6 +105,8 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "uteke_room_document",
     "uteke_room_list_documents",
     "uteke_tags_list",
+    // Offered only when `[tools] related` is on.
+    "uteke_related",
 ];
 
 /// Every read tool returns stored text: memory content, document text and
@@ -366,6 +368,14 @@ fn handle_request(
                 tool_pin(),
                 tool_unpin(),
             ];
+            // `[tools]`: each optional tool is offered only when its setting is on.
+            let extra = uteke.tools_settings();
+            if extra.related {
+                tools.push(tool_related());
+            }
+            if extra.amend {
+                tools.push(tool_amend());
+            }
             if fence_enabled() {
                 for t in &mut tools {
                     let fenced = t["name"].as_str().is_some_and(is_fenced);
@@ -470,6 +480,8 @@ fn handle_request(
                 "uteke_namespace_delete" => exec_namespace_delete(uteke, &arguments),
                 "uteke_pin" => exec_pin(uteke, &arguments),
                 "uteke_unpin" => exec_unpin(uteke, &arguments),
+                "uteke_related" if uteke.tools_settings().related => exec_related(uteke, &arguments),
+                "uteke_amend" if uteke.tools_settings().amend => exec_amend(uteke, &arguments),
                 _ => return Err(format!("Unknown tool: {tool_name}")),
             };
 
@@ -1555,6 +1567,378 @@ fn exec_link(uteke: &Uteke, args: &Value) -> Result<ToolResult, String> {
         }],
         is_error: false,
     })
+}
+
+// ── [tools] related and amend (each off by default) ──────────────────────────
+
+/// Edge kinds that are the mirror of another edge, never listed or copied.
+const DERIVED_EDGES: &[&str] = &["referenced_by", "superseded_by"];
+/// The supersede pair: an amend writes its own, it never copies the old one's.
+const SUPERSEDE_EDGES: &[&str] = &["supersedes", "superseded_by"];
+/// Longest entity tag; a longer one is cut and given a hash of the full name.
+const ENTITY_TAG_MAX: usize = 50;
+const CROCKFORD: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/// Metadata keys an amend does not copy: the import identity of the old record
+/// stays with the old record.
+const AMEND_UNCOPIED_METADATA: &[&str] = &["embedmind_id"];
+
+fn tool_related() -> Value {
+    serde_json::json!({
+        "name": "uteke_related",
+        "description": "Navigate the explicit memory graph. Pass id to get one memory's entity tags and its \
+                        related memories (both directions, with the relation kind); or pass entity to list \
+                        every memory tagged with that entity. Exactly one of the two. Ids may be UUIDs or \
+                        ULIDs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "Memory id whose relations to list." },
+                "entity": { "type": "string", "description": "Entity tag whose memories to list." }
+            }
+        }
+    })
+}
+
+fn tool_amend() -> Value {
+    serde_json::json!({
+        "name": "uteke_amend",
+        "description": "Replace a memory's content while keeping its history: writes a new memory holding \
+                        content, with the old memory's rooms, tags, type, author, author_type, source and \
+                        source_type; supersedes the old one with reason; copies its typed links (not the \
+                        supersede pair), metadata, pin and importance; returns the new id. The old memory \
+                        stays as history, reachable by id, timeline and the supersedes edge. A failed step \
+                        rolls back, or the error names exactly what was left half-done.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "old_id": { "type": "string", "description": "Full UUID of the live memory being replaced." },
+                "content": { "type": "string", "description": "The new memory's whole text: the current rule only." },
+                "reason": { "type": "string", "description": "Why it is superseded; stored on the deprecation." }
+            },
+            "required": ["old_id", "content", "reason"]
+        }
+    })
+}
+
+/// A memory's entity tag: `entity:<name>`, or when that is longer than
+/// [`ENTITY_TAG_MAX`] characters, its first 41 characters, `~` and the first 8
+/// hex digits of the SHA-1 of the name (the importer's rule).
+fn entity_tag(name: &str) -> String {
+    use sha1::Digest;
+    let tag = format!("entity:{name}");
+    if tag.chars().count() <= ENTITY_TAG_MAX {
+        return tag;
+    }
+    let digest = sha1::Sha1::digest(name.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let head: String = tag.chars().take(ENTITY_TAG_MAX - 9).collect();
+    format!("{head}~{}", &hex[..8])
+}
+
+fn is_full_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_digit() || ('a'..='f').contains(&c),
+        })
+}
+
+/// A memory id as a UUID: a full UUID as it is, a ULID (Crockford base 32,
+/// as stores that imported ULID-keyed records use) converted to the UUID with
+/// the same 128 bits.
+fn memory_uuid(id: &str) -> Result<String, String> {
+    if is_full_uuid(id) {
+        return Ok(id.to_string());
+    }
+    let mut n: u128 = 0;
+    for ch in id.to_ascii_uppercase().chars() {
+        let digit = CROCKFORD
+            .find(ch)
+            .ok_or_else(|| format!("'{id}' is neither a UUID nor a ULID ('{ch}' is not Crockford base 32)"))?;
+        n = n
+            .checked_mul(32)
+            .and_then(|v| v.checked_add(digit as u128))
+            .ok_or_else(|| format!("'{id}' is neither a UUID nor a ULID (more than 128 bits)"))?;
+    }
+    let h = format!("{n:032x}");
+    Ok(format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]))
+}
+
+fn memory_or_not_found(uteke: &Uteke, id: &str) -> Result<uteke_core::memory::types::Memory, String> {
+    uteke
+        .get_by_id(id)
+        .map_err(core_failure)?
+        .ok_or_else(|| format!("Memory not found: {id}"))
+}
+
+/// One memory as `uteke_related` lists it.
+fn related_brief(m: &uteke_core::memory::types::Memory) -> serde_json::Map<String, Value> {
+    let mut b = serde_json::Map::new();
+    b.insert("id".into(), Value::String(m.id.clone()));
+    b.insert("metadata".into(), m.metadata.clone());
+    b.insert("content".into(), Value::String(m.content.clone()));
+    b.insert("deprecated".into(), Value::Bool(m.deprecated));
+    b.insert("created_at".into(), serde_json::to_value(m.created_at).unwrap_or(Value::Null));
+    b
+}
+
+fn json_result(value: &Value) -> Result<ToolResult, String> {
+    Ok(ToolResult {
+        content: vec![McpContent::Text {
+            r#type: "text".to_string(),
+            text: serde_json::to_string(value).map_err(|e| e.to_string())?,
+        }],
+        is_error: false,
+    })
+}
+
+fn exec_related(uteke: &Uteke, args: &Value) -> Result<ToolResult, String> {
+    let id = args["id"].as_str().filter(|s| !s.is_empty());
+    let entity = args["entity"].as_str().filter(|s| !s.is_empty());
+    match (id, entity) {
+        (Some(id), None) => json_result(&related_id(uteke, id)?),
+        (None, Some(name)) => json_result(&related_entity(uteke, name)?),
+        _ => Err("pass exactly one of id or entity".to_string()),
+    }
+}
+
+fn related_id(uteke: &Uteke, id: &str) -> Result<Value, String> {
+    let uid = memory_uuid(id)?;
+    let m = memory_or_not_found(uteke, &uid)?;
+    let edges = uteke.edges_for(&uid).map_err(core_failure)?;
+    let mut related = Vec::new();
+    for (outgoing, list) in [(true, &edges.outgoing), (false, &edges.incoming)] {
+        for e in list {
+            if DERIVED_EDGES.contains(&e.edge_type.as_str()) {
+                continue;
+            }
+            let other = if outgoing { &e.target_id } else { &e.source_id };
+            let mut item = related_brief(&memory_or_not_found(uteke, other)?);
+            item.insert("kind".into(), Value::String(e.edge_type.clone()));
+            item.insert("outgoing".into(), Value::Bool(outgoing));
+            related.push(Value::Object(item));
+        }
+    }
+    let entities = match m.metadata.get("entities") {
+        Some(Value::Array(a)) if !a.is_empty() => Value::Array(a.clone()),
+        _ => Value::Array(
+            m.tags
+                .iter()
+                .filter_map(|t| t.strip_prefix("entity:"))
+                .map(|t| Value::String(t.to_string()))
+                .collect(),
+        ),
+    };
+    Ok(serde_json::json!({
+        "id": uid,
+        "metadata": m.metadata,
+        "entities": entities,
+        "related": related,
+    }))
+}
+
+fn related_entity(uteke: &Uteke, name: &str) -> Result<Value, String> {
+    let tagged = uteke
+        .list(Some(&entity_tag(name)), uteke_core::LIST_HTTP_MAX_LIMIT, 0, None)
+        .map_err(core_failure)?;
+    // A shortened tag could in principle be shared; the full names live in metadata.
+    let members: Vec<Value> = tagged
+        .iter()
+        .filter(|m| match m.metadata.get("entities") {
+            Some(Value::Array(a)) if !a.is_empty() => a.iter().any(|v| v.as_str() == Some(name)),
+            _ => true,
+        })
+        .map(|m| Value::Object(related_brief(m)))
+        .collect();
+    Ok(serde_json::json!({ "entity": name, "members": members }))
+}
+
+/// Run one tool executor as a step of a composite tool: its tool error is an
+/// `Err` naming the tool, as a caller of the tool would see it.
+fn run_step(
+    tool: &str,
+    outcome: Result<ToolResult, String>,
+) -> Result<String, String> {
+    let r = outcome.map_err(|e| format!("{tool}: {e}"))?;
+    let text: String = r
+        .content
+        .iter()
+        .map(|McpContent::Text { text, .. }| text.as_str())
+        .collect();
+    if r.is_error {
+        return Err(format!("{tool}: {text}"));
+    }
+    Ok(text)
+}
+
+/// Every room holding the memory, in the order `uteke_room_list` gives the rooms.
+fn rooms_of(uteke: &Uteke, id: &str) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    for room in uteke.list_rooms(None).map_err(core_failure)? {
+        let members = uteke.recall_room(&room.id, None, 100_000).map_err(core_failure)?;
+        if members.iter().any(|m| m.id == id) {
+            found.push(room.id);
+        }
+    }
+    Ok(found)
+}
+
+fn exec_amend(uteke: &Uteke, args: &Value) -> Result<ToolResult, String> {
+    let old_id = args["old_id"].as_str().unwrap_or("");
+    let content = args["content"].as_str().unwrap_or("");
+    let reason = args["reason"].as_str().unwrap_or("");
+    if content.trim().is_empty() || reason.trim().is_empty() {
+        return Err("content and reason must both be non-empty".to_string());
+    }
+    if !is_full_uuid(old_id) {
+        return Err(format!("old_id must be a full UUID, got '{old_id}'"));
+    }
+    let old = memory_or_not_found(uteke, old_id)?;
+    if old.deprecated {
+        return Err(format!(
+            "{old_id} is already deprecated or superseded; amend the live memory that replaced it"
+        ));
+    }
+    if old.content == content {
+        return Err("content is identical to the old memory's; nothing to amend".to_string());
+    }
+    let rooms = rooms_of(uteke, old_id)?;
+    if rooms.is_empty() {
+        return Err(format!("{old_id} is in no room; amend copies the room, so give it one first"));
+    }
+    let edges = uteke.edges_for(old_id).map_err(core_failure)?;
+
+    let mut remember = serde_json::json!({
+        "content": content,
+        "room": rooms[0],
+        "tags": old.tags,
+        "type": if old.memory_type.is_empty() { "fact" } else { old.memory_type.as_str() },
+        "author_type": if old.author_type.is_empty() { "agent" } else { old.author_type.as_str() },
+    });
+    if let Some(a) = old.author.as_deref().filter(|a| !a.is_empty()) {
+        remember["author"] = Value::String(a.to_string());
+    }
+    if let Some(s) = old.source.as_deref().filter(|s| !s.is_empty()) {
+        remember["source"] = Value::String(s.to_string());
+    }
+    if !old.source_type.is_empty() {
+        remember["source_type"] = Value::String(old.source_type.clone());
+    }
+
+    let mut new_id: Option<String> = None;
+    // What has been written, in order, for the rollback and the failure report.
+    let mut done: Vec<String> = Vec::new();
+    let mut copied = 0usize;
+    let steps = (|| -> Result<(), String> {
+        let req = decode_remember_args(&remember).map_err(|e| format!("uteke_remember: {e}"))?;
+        let id = uteke
+            .run_remember(&req)
+            .map_err(|e| format!("uteke_remember: {}", core_failure(e)))?
+            .outcome
+            .id;
+        new_id = Some(id.clone());
+        done.push(format!("wrote {id} in room {}", rooms[0]));
+        for room in &rooms[1..] {
+            run_step(
+                "uteke_room_link_memory",
+                exec_room_link_memory(uteke, &serde_json::json!({"memory_id": id, "room_id": room})),
+            )?;
+            done.push(format!("added {id} to room {room}"));
+        }
+        run_step(
+            "uteke_supersede",
+            exec_supersede(uteke, &serde_json::json!({"old_id": old_id, "new_id": id, "reason": reason})),
+        )?;
+        done.push(format!("superseded {old_id} by {id}"));
+        for (outgoing, list) in [(true, &edges.outgoing), (false, &edges.incoming)] {
+            for e in list {
+                let kind = e.edge_type.as_str();
+                let other = if outgoing { &e.target_id } else { &e.source_id };
+                if SUPERSEDE_EDGES.contains(&kind) || DERIVED_EDGES.contains(&kind) || *other == id {
+                    continue;
+                }
+                let (src, dst) = if outgoing { (&id, other) } else { (other, &id) };
+                run_step(
+                    "uteke_link",
+                    exec_link(uteke, &serde_json::json!({"source": src, "target": dst, "edge_type": kind})),
+                )?;
+                done.push(format!("linked {src} -[{kind}]-> {dst}"));
+                copied += 1;
+            }
+        }
+        let mut update = serde_json::json!({"id": id, "importance": old.importance});
+        if let Value::Object(meta) = &old.metadata {
+            let meta: serde_json::Map<String, Value> = meta
+                .iter()
+                .filter(|(k, _)| !AMEND_UNCOPIED_METADATA.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            if !meta.is_empty() {
+                update["metadata"] = Value::Object(meta);
+            }
+        }
+        run_step("uteke_update", exec_update(uteke, &update))?;
+        done.push(format!("copied importance and metadata onto {id}"));
+        if old.pinned {
+            run_step("uteke_pin", exec_pin(uteke, &serde_json::json!({"id": id})))?;
+            done.push(format!("pinned {id}"));
+        }
+        Ok(())
+    })();
+    if let Err(e) = steps {
+        return Err(format!(
+            "amend failed: {e}. {}",
+            amend_rollback(uteke, old_id, new_id.as_deref(), &done)
+        ));
+    }
+    json_result(&serde_json::json!({
+        "new_id": new_id,
+        "old_id": old_id,
+        "rooms": rooms,
+        "links_copied": copied,
+        "pinned": old.pinned,
+        "chars_before": old.content.chars().count(),
+        "chars_after": content.chars().count(),
+    }))
+}
+
+/// Undo a half-done amend; a sentence naming what was undone and what is left.
+fn amend_rollback(uteke: &Uteke, old_id: &str, new_id: Option<&str>, done: &[String]) -> String {
+    let Some(new_id) = new_id else {
+        return "Nothing was written.".to_string();
+    };
+    let mut undone = Vec::new();
+    let mut left = Vec::new();
+    if done.iter().any(|s| s.starts_with("superseded ")) {
+        match run_step(
+            "uteke_contradictions_undo",
+            exec_contradictions_undo(uteke, &serde_json::json!({"id": old_id})),
+        ) {
+            Ok(_) => undone.push(format!("restored {old_id} to live")),
+            Err(e) => left.push(format!("{old_id} is still superseded by {new_id} (undo failed: {e})")),
+        }
+    }
+    match run_step(
+        "uteke_forget",
+        exec_forget(
+            uteke,
+            &serde_json::json!({"id": new_id, "reason": format!("amend of {old_id} rolled back")}),
+        ),
+    ) {
+        Ok(_) => undone.push(format!("soft-deleted {new_id}")),
+        Err(e) => left.push(format!("{new_id} is still live (forget failed: {e})")),
+    }
+    let links: Vec<&str> = done.iter().filter(|s| s.starts_with("linked ")).map(String::as_str).collect();
+    if !links.is_empty() {
+        left.push(format!("these links remain on the soft-deleted memory: {}", links.join("; ")));
+    }
+    let or_nothing = |v: &[String]| if v.is_empty() { "nothing".to_string() } else { v.join("; ") };
+    format!(
+        "Done before the failure: {}. Rolled back: {}. Left half-done: {}.",
+        done.join("; "),
+        or_nothing(&undone),
+        or_nothing(&left)
+    )
 }
 
 fn tool_graph_add_edge() -> Value {
@@ -5176,6 +5560,8 @@ mod namespace_deprecation_tests {
         let expected: std::collections::BTreeSet<String> = READ_ONLY_TOOLS
             .iter()
             .filter(|n| **n != "uteke_room_document")
+            // Offered only with `[tools] related`, off in this store.
+            .filter(|n| **n != "uteke_related")
             .map(|n| n.to_string())
             .collect();
         assert_eq!(read_only, expected);
@@ -5256,6 +5642,10 @@ mod read_only_gate_tests {
             if *t == "uteke_room_document" {
                 continue;
             }
+            // uteke_related is listed only with `[tools] related` (tools_related_amend_tests).
+            if *t == "uteke_related" {
+                continue;
+            }
             assert!(listed.iter().any(|l| l == t), "{t} is not a listed tool");
         }
     }
@@ -5311,6 +5701,7 @@ mod read_only_gate_tests {
             "uteke_room_document",
             "uteke_room_list_documents",
             "uteke_tags_list",
+            "uteke_related",
         ]
         .into_iter()
         .collect();
@@ -5532,6 +5923,10 @@ mod isolation_tests {
         (
             "uteke_room_list_documents",
             "by room ID; documents are global",
+        ),
+        (
+            "uteke_related",
+            "by memory id or entity tag, takes no namespace; listed only with [tools] related",
         ),
     ];
 
@@ -7337,5 +7732,223 @@ mod tags_match_tests {
                 assert_eq!(t["inputSchema"]["properties"]["tags_match"]["default"], mode.as_str(), "{t}");
             }
         }
+    }
+}
+
+/// `[tools] related` and `[tools] amend`: off, the tools are neither
+/// listed nor callable (upstream's catalogue); on, they work as documented.
+#[cfg(test)]
+mod tools_related_amend_tests {
+    use super::*;
+    use uteke_core::test_support::open_keyword;
+    use uteke_core::{EngineSettings, Uteke};
+
+    fn store(related: bool, amend: bool) -> Uteke {
+        let mut u = open_keyword();
+        u.set_write_safety(uteke_core::write_safety::WriteSafety::VERBATIM);
+        let mut e = EngineSettings::default();
+        e.tools.related = related;
+        e.tools.amend = amend;
+        u.apply_settings(&e);
+        u
+    }
+
+    fn names(u: &Uteke, access: Access) -> std::collections::BTreeSet<String> {
+        handle_request(u, "tools/list", None, access).unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn call(u: &Uteke, tool: &str, args: Value) -> Value {
+        handle_request(u, "tools/call", Some(serde_json::json!({"name": tool, "arguments": args})), Access::Full)
+            .unwrap()
+    }
+
+    fn ok_json(v: &Value) -> Value {
+        assert_ne!(v["isError"], true, "{v}");
+        let text = v["content"][0]["text"].as_str().unwrap();
+        // The related reply is fenced stored data; the JSON is the line between the fence lines.
+        let body = text
+            .lines()
+            .find(|l| l.starts_with('{'))
+            .unwrap_or_else(|| panic!("no JSON in {text}"));
+        serde_json::from_str(body).unwrap()
+    }
+
+    fn err_text(v: &Value) -> String {
+        assert_eq!(v["isError"], true, "{v}");
+        v["content"][0]["text"].as_str().unwrap().to_string()
+    }
+
+    fn put(u: &Uteke, text: &str, tags: &[&str], room: &str) -> String {
+        let req = decode_remember_args(&serde_json::json!({"content": text, "tags": tags, "room": room})).unwrap();
+        u.run_remember(&req).unwrap().outcome.id
+    }
+
+    #[test]
+    fn tools_off_are_neither_listed_nor_callable() {
+        let u = store(false, false);
+        let full = names(&u, Access::Full);
+        assert!(!full.contains("uteke_related") && !full.contains("uteke_amend"));
+        let id = put(&u, "a stored rule", &[], "project:t");
+        for (tool, args) in [
+            ("uteke_related", serde_json::json!({"id": id})),
+            ("uteke_amend", serde_json::json!({"old_id": id, "content": "x", "reason": "y"})),
+        ] {
+            let e = handle_request(&u, "tools/call", Some(serde_json::json!({"name": tool, "arguments": args})), Access::Full)
+                .unwrap_err();
+            assert_eq!(e, format!("Unknown tool: {tool}"));
+        }
+    }
+
+    #[test]
+    fn tools_on_are_listed_and_amend_is_write_gated() {
+        let u = store(true, true);
+        let full = names(&u, Access::Full);
+        assert!(full.contains("uteke_related") && full.contains("uteke_amend"));
+        let ro = names(&u, Access::ReadOnly);
+        assert!(ro.contains("uteke_related") && !ro.contains("uteke_amend"));
+        let only_related = store(true, false);
+        let n = names(&only_related, Access::Full);
+        assert!(n.contains("uteke_related") && !n.contains("uteke_amend"));
+        let refused = handle_request(
+            &u,
+            "tools/call",
+            Some(serde_json::json!({"name": "uteke_amend", "arguments": {}})),
+            Access::ReadOnly,
+        )
+        .unwrap();
+        assert_eq!(refused["isError"], true);
+    }
+
+    #[test]
+    fn related_lists_typed_relations_both_ways_without_the_derived_mirrors() {
+        let u = store(true, false);
+        let a = put(&u, "rule a", &["entity:Alpha", "lang"], "project:t");
+        let b = put(&u, "rule b", &[], "project:t");
+        let c = put(&u, "rule c", &[], "project:t");
+        u.link_memories(&a, &b, "refines").unwrap();
+        u.link_memories(&c, &a, "depends-on").unwrap();
+        let r = ok_json(&call(&u, "uteke_related", serde_json::json!({"id": a})));
+        assert_eq!(r["id"], a);
+        assert_eq!(r["entities"], serde_json::json!(["Alpha"]));
+        let rel = r["related"].as_array().unwrap();
+        assert_eq!(rel.len(), 2, "{r}");
+        let out = rel.iter().find(|x| x["outgoing"] == true).unwrap();
+        assert_eq!((out["id"].as_str(), out["kind"].as_str()), (Some(b.as_str()), Some("refines")));
+        assert_eq!(out["content"], "rule b");
+        let inc = rel.iter().find(|x| x["outgoing"] == false).unwrap();
+        assert_eq!((inc["id"].as_str(), inc["kind"].as_str()), (Some(c.as_str()), Some("depends-on")));
+    }
+
+    #[test]
+    fn related_by_entity_and_by_ulid() {
+        let u = store(true, false);
+        let a = put(&u, "rule a", &["entity:Alpha"], "project:t");
+        put(&u, "rule other", &["entity:Beta"], "project:t");
+        let r = ok_json(&call(&u, "uteke_related", serde_json::json!({"entity": "Alpha"})));
+        let members = r["members"].as_array().unwrap();
+        assert_eq!(members.len(), 1, "{r}");
+        assert_eq!(members[0]["id"], a);
+        // A long entity name is tagged by its cut and hash.
+        let long = "x".repeat(60);
+        let tag = entity_tag(&long);
+        assert_eq!(tag.chars().count(), 50);
+        assert!(tag.starts_with("entity:xxxx") && tag.as_bytes()[41] == b'~', "{tag}");
+        assert_eq!(&tag[42..], "06ced2e0", "hashlib.sha1(b'x' * 60).hexdigest()[:8]");
+        // A ULID names the memory with the same 128 bits.
+        assert_eq!(
+            memory_uuid("01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
+            "01563e3a-b5d3-d676-4c61-efb99302bd5b"
+        );
+        assert_eq!(memory_uuid(&a).unwrap(), a);
+        assert!(memory_uuid("not-an-id!").is_err());
+        let both = call(&u, "uteke_related", serde_json::json!({"id": a, "entity": "Alpha"}));
+        assert_eq!(err_text(&both), "pass exactly one of id or entity");
+    }
+
+    #[test]
+    fn amend_writes_the_new_memory_and_carries_everything_over() {
+        let u = store(false, true);
+        let old = put(&u, "old rule text", &["entity:Alpha", "rules"], "project:one");
+        u.create_room("project:two", None, "default").unwrap();
+        u.add_memory_to_room(&old, "project:two", "anonymous").unwrap();
+        let b = put(&u, "neighbour b", &[], "project:one");
+        let c = put(&u, "neighbour c", &[], "project:one");
+        u.link_memories(&old, &b, "refines").unwrap();
+        u.link_memories(&c, &old, "depends-on").unwrap();
+        u.pin(&old).unwrap();
+        call(&u, "uteke_update", serde_json::json!({"id": old, "importance": 0.9, "metadata": {"project": "p", "embedmind_id": "E1"}}));
+
+        let r = ok_json(&call(
+            &u,
+            "uteke_amend",
+            serde_json::json!({"old_id": old, "content": "new rule text", "reason": "revised"}),
+        ));
+        let new = r["new_id"].as_str().unwrap().to_string();
+        assert_eq!(r["links_copied"], 2);
+        assert_eq!(r["pinned"], true);
+        assert_eq!((r["chars_before"].as_u64(), r["chars_after"].as_u64()), (Some(13), Some(13)));
+        let mut rooms: Vec<String> = serde_json::from_value(r["rooms"].clone()).unwrap();
+        rooms.sort();
+        assert_eq!(rooms, ["project:one", "project:two"]);
+
+        let n = u.get_by_id(&new).unwrap().unwrap();
+        let o = u.get_by_id(&old).unwrap().unwrap();
+        assert_eq!(n.content, "new rule text");
+        assert_eq!(n.tags, o.tags);
+        assert!(n.pinned && (n.importance - 0.9).abs() < 1e-9, "{n:?}");
+        assert_eq!(n.metadata["project"], "p");
+        assert!(n.metadata.get("embedmind_id").is_none(), "{:?}", n.metadata);
+        assert!(o.deprecated, "the old memory is superseded");
+        let e = u.edges_for(&new).unwrap();
+        assert!(e.outgoing.iter().any(|x| x.edge_type == "refines" && x.target_id == b));
+        assert!(e.incoming.iter().any(|x| x.edge_type == "depends-on" && x.source_id == c));
+        assert!(e.outgoing.iter().any(|x| x.edge_type == "supersedes" && x.target_id == old));
+        for room in ["project:one", "project:two"] {
+            assert!(u.recall_room(room, None, 100).unwrap().iter().any(|m| m.id == new), "{room}");
+        }
+    }
+
+    #[test]
+    fn amend_refuses_bad_input_and_writes_nothing() {
+        let u = store(false, true);
+        let old = put(&u, "old rule", &[], "project:one");
+        let roomless = {
+            let req = decode_remember_args(&serde_json::json!({"content": "no room"})).unwrap();
+            u.run_remember(&req).unwrap().outcome.id
+        };
+        let before = u.count(None).unwrap();
+        for (args, want) in [
+            (serde_json::json!({"old_id": old, "content": " ", "reason": "r"}), "content and reason must both be non-empty".to_string()),
+            (serde_json::json!({"old_id": &old[..8], "content": "c", "reason": "r"}), format!("old_id must be a full UUID, got '{}'", &old[..8])),
+            (serde_json::json!({"old_id": old, "content": "old rule", "reason": "r"}), "content is identical to the old memory's; nothing to amend".to_string()),
+            (serde_json::json!({"old_id": roomless, "content": "c", "reason": "r"}), format!("{roomless} is in no room; amend copies the room, so give it one first")),
+        ] {
+            assert_eq!(err_text(&call(&u, "uteke_amend", args)), want);
+        }
+        assert_eq!(u.count(None).unwrap(), before);
+    }
+
+    #[test]
+    fn amend_rolls_back_a_failed_step_and_says_what_is_left() {
+        let u = store(false, true);
+        let old = put(&u, "old rule", &[], "project:one");
+        // An edge with a blank kind, which uteke_link refuses: copying it fails after the supersede.
+        let b = put(&u, "neighbour", &[], "project:one");
+        u.link_memories(&old, &b, " ").unwrap();
+        let t = err_text(&call(
+            &u,
+            "uteke_amend",
+            serde_json::json!({"old_id": old, "content": "new rule", "reason": "revised"}),
+        ));
+        assert!(t.starts_with("amend failed: uteke_link: "), "{t}");
+        assert!(t.contains(&format!("Rolled back: restored {old} to live; soft-deleted ")), "{t}");
+        assert!(t.ends_with("Left half-done: nothing."), "{t}");
+        let o = u.get_by_id(&old).unwrap().unwrap();
+        assert!(!o.deprecated, "the old memory is live again");
     }
 }
