@@ -1,0 +1,2 @@
+# Every file here is run or read inside Linux (WSL, containers): LF on every checkout, Windows included.
+* text=auto eol=lf

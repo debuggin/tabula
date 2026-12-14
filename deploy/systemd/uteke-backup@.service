@@ -1,0 +1,19 @@
+# Daily verified backup of the Uteke store (backup.sh), started by uteke-backup@<user>.timer.
+# The instance name is the user it runs as, who must be able to use docker.
+# Machine-local paths come from /etc/uteke/backup.env (not in the repository):
+#   UTEKE_DEPLOY=<this deploy folder of a checkout>
+#   UTEKE_BACKUP_FOLDER=<existing host folder for the second copy of each backup>
+# Install: copy both units into /etc/systemd/system/, then
+#   systemctl daemon-reload && systemctl enable --now uteke-backup@<user>.timer
+[Unit]
+Description=Uteke daily backup (backup.sh) as %i
+Requires=docker.service
+After=docker.service local-fs.target
+
+[Service]
+Type=oneshot
+User=%i
+Group=%i
+EnvironmentFile=/etc/uteke/backup.env
+ExecStart=/bin/sh -c 'exec /bin/sh "$UTEKE_DEPLOY/backup.sh"'
+TimeoutStartSec=900

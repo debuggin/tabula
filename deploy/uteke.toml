@@ -1,0 +1,67 @@
+# Shared memory server config (mounted read-only at /data/uteke.toml).
+# Every automatic behaviour that could rewrite, merge, link, age, prune, redact or
+# supersede a memory is off: the store holds its records word for word, and
+# only an explicit call changes them. guard-entrypoint.sh and this branch's server both
+# refuse to start if any of these is missing or on.
+
+[server]
+host = "0.0.0.0"
+port = 8767
+# No browser client: an empty list would mean a wildcard. One loopback origin closes it.
+cors_origins = ["http://127.0.0.1:8767"]
+
+[privacy]
+# redact (the default) would mask secret-shaped text inside a stored record.
+mode = "off"
+
+[capture]
+enabled = false
+
+[aging]
+enabled = false
+
+[maintenance]
+auto_aging_enabled = false
+auto_dream_enabled = false
+
+[lifecycle]
+soft_delete_only = true
+auto_aging_enabled = false
+auto_prune_enabled = false
+dream_dedup_soft_delete = true
+
+# This branch only ([write] and [import] write-safety). All four are required by its server.
+[write]
+auto_link = false
+dedup = false
+content_edges = false
+
+[import]
+dedup_content = false
+
+[tier]
+# Upstream adds 0.1 to any memory read or recalled in the last 7 days (hot tier), so what was
+# recalled before is recalled again; on the live store it took recall from 0.92 top-5 down.
+hot_boost = 0.0
+
+[recall]
+# Measured on a 682-record store, 50 paraphrased questions, boosts off:
+# vector 0.82 top-1 / 0.94 top-5, hybrid 0.82 / 0.90, fusion 0.66 / 0.90.
+default_strategy = "vector"
+# This branch only ([recall] tags_match): a tag filter keeps a memory carrying every tag given (upstream: any one).
+tags_match = "all"
+
+# This branch only ([recall_boost]). Upstream's fixed 0.1 + 0.1 boosts outweigh relevance.
+[recall_boost]
+salience = 0.0
+recency = 0.0
+
+# This branch only ([output] lean): MCP read tools drop the per-result metadata; write replies are one line.
+[output]
+lean = true
+
+# This branch only ([tools]): the MCP tools uteke_related (a memory's typed relations, or the memories
+# of an entity tag) and uteke_amend (replace a memory's content, keeping the old one as superseded history).
+[tools]
+related = true
+amend = true
