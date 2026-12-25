@@ -23,8 +23,8 @@
 #      stay, in both copies; only files this script recorded as written in backups.manifest are
 #      deleted, each by its exact path;
 #   7. second command: when UTEKE_BACKUP_SECOND is set, it is run with sh -c, whether or not 0-6
-#      passed, so that another store is backed up with every Uteke backup (export_backup.sh does
-#      that for a store that exports JSON lines). Its failure leaves this run's Uteke backup
+#      passed, so that another store is backed up with every Uteke backup (beads_backup.sh does
+#      that for a beads store). Its failure leaves this run's Uteke backup
 #      standing, is logged, and makes this script fail.
 # Everything is logged to UTEKE_BACKUP_FOLDER/backup.log.
 # Docker: the host's dockerd through its local socket (DOCKER_HOST is not used).

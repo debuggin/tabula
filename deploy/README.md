@@ -12,7 +12,8 @@ behaves as upstream does. This folder holds everything needed to build, run and 
 | `uteke.toml` | The server config; `config_sync.sh` copies it into the volume `memstore-uteke-live-config`, mounted read-only at `/data/uteke.toml` |
 | `run_live.sh`, `config_sync.sh` | Start the live server; copy the config into its volume |
 | `backup.sh`, `retention.sh`, `restore.sh`, `uteke_backup*.py`, `uteke_retention.py`, `systemd/` | Daily verified backup (systemd timer), retention, restore |
-| `export_backup.sh` | Backs up another store, one that exports JSON lines, with every run of `backup.sh` |
+| `export_backup.sh` | Backs up a store that exports JSON lines and can count its records with every run of `backup.sh` |
+| `beads_backup.sh`, `beads_compare.py` | Backs up a [beads](https://github.com/gastownhall/beads) store with every run of `backup.sh`, and cleans it up |
 
 To change Uteke, commit on this branch, push it, and build the new commit with `build.sh`.
 
@@ -145,16 +146,21 @@ The config sets two upstream keys as well, and the guard requires both:
   - A recorded backup that never passed its verification does not count as one of the ten and goes too.
   - Only names recorded as `written` in `backups.manifest` (append-only, tab-separated: `<stamp> written|verified|deleted <name>`) can be deleted, each by its exact path with `rm -f --`, then a `deleted` line is appended. Never a glob or a folder.
 - **Another store with every backup:** when `UTEKE_BACKUP_SECOND` is set in `/etc/uteke/backup.env`, `backup.sh` ends by running it with `sh -c`, whether or not Uteke's own backup passed. It writes to the same log, which gets a line `second command OK` or `second command FAILED`. If it fails, the Uteke backup still stands and the service ends as failed.
-  - `export_backup.sh` is such a command for a store that exports itself as JSON lines: it writes `<name>-<UTC>.jsonl`, the store's settings to `<name>-<UTC>.settings` and the `.sha256` of both, checks that every line reads and that there are as many as the store holds, then applies the same retention by the folder's own `backups.manifest`.
-  - The three commands of the store are settings as well:
+  - `beads_backup.sh` is such a command for a beads store with an embedded Dolt database. Each snapshot is a folder `beads-<UTC>/`: `dolt/` is a whole Dolt backup made by `bd backup sync`, with settings, key-value entries and history, beside bd's `config.yaml` and `metadata.json`. Before it counts, it is restored as a store of its own, `dolt fsck` reads every piece of it, and its issues, settings and last commit are compared with the live store's. The same retention applies, by the folder's own `backups.manifest`.
+  - With `BEADS_CLEAN_UP` set, it then cleans up the live store; a failed snapshot or check means no clean-up. `collect` frees unused space with `bd gc --skip-decay --full` and keeps the history. `flatten` also squashes the whole history into one commit with `bd flatten`, so that the snapshots are the only history. Plain `bd gc` deletes closed issues: never leave out `--skip-decay`.
+  - Other bd commands wait while a snapshot or a clean-up runs. Measured on a store of 3,450 issues and 18,385 commits: a snapshot held them for 27 s with a journal of 665 MB, and for 2 s after a collection.
+  - `bd compact`, which squashes only the older commits, is not used: it replays every newer commit, fails when one of them does not apply, and gives the replayed ones the date of the squash.
+  - The settings:
 
     ```sh
-    UTEKE_BACKUP_SECOND=cd <folder the commands run in> && sh "$UTEKE_DEPLOY/export_backup.sh" <name> <existing folder>
-    EXPORT_COMMAND=<command that writes the export to the file named by its last argument>
-    EXPORT_COUNT=<command that prints the number of records>
-    EXPORT_SETTINGS=<command that prints what the store keeps outside its records>
+    UTEKE_BACKUP_SECOND=sh "$UTEKE_DEPLOY/beads_backup.sh" <.beads folder> <existing folder for the snapshots> <existing folder to check them in>
+    BD=<bd program>
+    DOLT=<dolt program, at least as new as the Dolt inside bd>
+    BEADS_CLEAN_UP=<collect or flatten, or leave it out: no clean-up>
+    BEADS_BUSY=<command that succeeds while another bd command is running>
     ```
-  - Restoring one: see [Another store](#another-store) below.
+  - Never run the `dolt` program on a live store: on Windows, bd commands that start while it has the store open fail instead of waiting.
+  - Restoring one: see [A beads store](#a-beads-store) below.
 - **Compare with live:** `uteke_backup.py digest /data/uteke.db live > d.json`, then `uteke_backup_compare.py <backup>.ndjson d.json`.
 
 ## Restore
@@ -165,15 +171,18 @@ The config sets two upstream keys as well, and the guard requires both:
 2. To make it the live store: stop and rename the old container (`docker stop memstore-uteke-live && docker rename memstore-uteke-live memstore-uteke-live-old`), point `run_live.sh` at the new volume (or copy its files into a fresh `memstore-uteke-live-data` after keeping the old one), and start it with `run_live.sh`.
 3. Rebuild the vector index with `POST /repair` (write token), then confirm `POST /verify` reports `consistent`.
 
-### Another store
+### A beads store
 
-A backup made by `export_backup.sh` is restored with the store's own commands, always into a new, empty store beside the damaged one:
+A snapshot made by `beads_backup.sh` is restored into a new folder beside the damaged store, never over it. `<database>` is `dolt_database` in the snapshot's `metadata.json`.
 
-1. Check both files, in the backup folder: `sha256sum -c <name>-<UTC>.jsonl.sha256`.
-2. Create an empty store in a new folder. Make sure the store's command works on that folder and not on the live store: its record count must be 0.
-3. Set the settings the records depend on from `<name>-<UTC>.settings`. Do this before the import: a store can refuse records that use a setting it does not have.
-4. Import `<name>-<UTC>.jsonl`, then write back whatever else `.settings` holds.
-5. Compare before switching over: the record count, and a new export of the restored store against the `.jsonl`.
-6. Keep the damaged store under another name until the restored one has been used.
+```sh
+mkdir -p <new>/.beads/embeddeddolt
+cp <snapshot>/config.yaml <snapshot>/metadata.json <new>/.beads/
+cd <new>/.beads/embeddeddolt
+dolt sql -q "call dolt_backup('restore', 'file://<absolute path of snapshot>/dolt', '<database>')"
+export BEADS_DIR=<new>/.beads
+bd count
+bd ready
+```
 
-An import can take far longer than the export did. Try it once before it is needed, and note the time.
+`BEADS_DIR` keeps bd off the live store. To switch over, with no bd command running: rename the damaged `.beads`, and move the restored one into its place. Keep the damaged one until the restored one has been used.
