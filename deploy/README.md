@@ -12,7 +12,6 @@ behaves as upstream does. This folder holds everything needed to build, run and 
 | `uteke.toml` | The server config; `config_sync.sh` copies it into the volume `memstore-uteke-live-config`, mounted read-only at `/data/uteke.toml` |
 | `run_live.sh`, `config_sync.sh` | Start the live server; copy the config into its volume |
 | `backup.sh`, `retention.sh`, `restore.sh`, `uteke_backup*.py`, `uteke_retention.py`, `systemd/` | Daily verified backup (systemd timer), retention, restore |
-| `export_backup.sh` | Backs up a store that exports JSON lines and can count its records with every run of `backup.sh` |
 | `beads_backup.sh`, `beads_compare.py` | Backs up a [beads](https://github.com/gastownhall/beads) store with every run of `backup.sh`, and cleans it up |
 
 To change Uteke, commit on this branch, push it, and build the new commit with `build.sh`.
@@ -148,7 +147,7 @@ The config sets two upstream keys as well, and the guard requires both:
 - **Another store with every backup:** when `UTEKE_BACKUP_SECOND` is set in `/etc/uteke/backup.env`, `backup.sh` ends by running it with `sh -c`, whether or not Uteke's own backup passed. It writes to the same log, which gets a line `second command OK` or `second command FAILED`. If it fails, the Uteke backup still stands and the service ends as failed.
   - `beads_backup.sh` is such a command for a beads store with an embedded Dolt database. Each snapshot is a folder `beads-<UTC>/`: `dolt/` is a whole Dolt backup made by `bd backup sync`, with settings, key-value entries and history, beside bd's `config.yaml` and `metadata.json`. Before it counts, it is restored as a store of its own, `dolt fsck` reads every piece of it, and its issues, settings and last commit are compared with the live store's. The same retention applies, by the folder's own `backups.manifest`.
   - With `BEADS_CLEAN_UP` set, it then cleans up the live store; a failed snapshot or check means no clean-up. `collect` frees unused space with `bd gc --skip-decay --full` and keeps the history. `flatten` also squashes the whole history into one commit with `bd flatten`, so that the snapshots are the only history. Plain `bd gc` deletes closed issues: never leave out `--skip-decay`.
-  - Other bd commands wait while a snapshot or a clean-up runs. Measured on a store of 3,450 issues and 18,385 commits: a snapshot held them for 27 s with a journal of 665 MB, and for 2 s after a collection.
+  - Other bd commands wait while a snapshot or a clean-up runs. Measured on a store of 3,450 issues and 18,385 commits: a snapshot held them for 27 to 35 s while the store was 1.3 GB, 665 MB of it journal; `flatten` took 2 s and left 49 MB, and a snapshot then held them for less than 1 s. A restore of that size takes about a second.
   - `bd compact`, which squashes only the older commits, is not used: it replays every newer commit, fails when one of them does not apply, and gives the replayed ones the date of the squash.
   - The settings:
 
