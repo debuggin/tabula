@@ -12,6 +12,7 @@ behaves as upstream does. This folder holds everything needed to build, run and 
 | `uteke.toml` | The server config; `config_sync.sh` copies it into the volume `memstore-uteke-live-config`, mounted read-only at `/data/uteke.toml` |
 | `run_live.sh`, `config_sync.sh` | Start the live server; copy the config into its volume |
 | `backup.sh`, `retention.sh`, `restore.sh`, `uteke_backup*.py`, `uteke_retention.py`, `systemd/` | Daily verified backup (systemd timer), retention, restore |
+| `export_backup.sh` | Backs up another store, one that exports JSON lines, with every run of `backup.sh` |
 
 To change Uteke, commit on this branch, push it, and build the new commit with `build.sh`.
 
@@ -139,9 +140,21 @@ The config sets two upstream keys as well, and the guard requires both:
 - **Two copies:** first into the volume `memstore-uteke-backups`, then streamed by tar to `UTEKE_BACKUP_FOLDER`, where its sha256 is checked. Keep that folder on a different disk from Docker's storage, so each copy survives the loss of the other.
 - **Verified on every run:** the host copy is restored into the throwaway volume `memstore-uteke-verify-data`, and every table hash is compared with the manifest. A throwaway server then starts on the restored data with no network and the config volume; it must pass `/verify`, show the right counts, serve a deprecated row as deprecated and recall a memory by its own text. Then it is removed.
 - **Log:** `UTEKE_BACKUP_FOLDER/backup.log`; every run ends with an `OK` or `FAILED` line.
-- **Retention:** the last 14 days, and never fewer than the 14 newest verified backups, in both copies, handled by `retention.sh` and `uteke_retention.py` after each run.
+- **Retention:** at most the 10 newest verified backups (`KEEP` in `retention.sh`), in both copies, handled by `retention.sh` and `uteke_retention.py` after each run.
   - Retention runs only after the current run's backup passed its verification; otherwise the log says `retention skipped ... nothing deleted`.
+  - A recorded backup that never passed its verification does not count as one of the ten and goes too.
   - Only names recorded as `written` in `backups.manifest` (append-only, tab-separated: `<stamp> written|verified|deleted <name>`) can be deleted, each by its exact path with `rm -f --`, then a `deleted` line is appended. Never a glob or a folder.
+- **Another store with every backup:** when `UTEKE_BACKUP_SECOND` is set in `/etc/uteke/backup.env`, `backup.sh` ends by running it with `sh -c`, whether or not Uteke's own backup passed. It writes to the same log, which gets a line `second command OK` or `second command FAILED`. If it fails, the Uteke backup still stands and the service ends as failed.
+  - `export_backup.sh` is such a command for a store that exports itself as JSON lines: it writes `<name>-<UTC>.jsonl`, the store's settings to `<name>-<UTC>.settings` and the `.sha256` of both, checks that every line reads and that there are as many as the store holds, then applies the same retention by the folder's own `backups.manifest`.
+  - The three commands of the store are settings as well:
+
+    ```sh
+    UTEKE_BACKUP_SECOND=cd <folder the commands run in> && sh "$UTEKE_DEPLOY/export_backup.sh" <name> <existing folder>
+    EXPORT_COMMAND=<command that writes the export to the file named by its last argument>
+    EXPORT_COUNT=<command that prints the number of records>
+    EXPORT_SETTINGS=<command that prints what the store keeps outside its records>
+    ```
+  - To read such a backup back, set the settings from `.settings` in an empty store first, then import the `.jsonl`: a store can refuse records that use a setting it does not have.
 - **Compare with live:** `uteke_backup.py digest /data/uteke.db live > d.json`, then `uteke_backup_compare.py <backup>.ndjson d.json`.
 
 ## Restore

@@ -19,12 +19,16 @@
 #               restored volume; its vector index rebuilt, /verify consistent, /stats equal to
 #               the backup's counts, and a memory recalled by its own text;
 #   5. the throwaway container and volume are removed by exact name;
-#   6. retention (retention.sh), only after 1-4 passed: backups older than 14 days are
-#      deleted from both copies, never below the 14 newest verified ones, and only files this
-#      script recorded as written in backups.manifest, each by its exact path.
+#   6. retention (retention.sh), only after 1-4 passed: at most the 10 newest verified backups
+#      stay, in both copies; only files this script recorded as written in backups.manifest are
+#      deleted, each by its exact path;
+#   7. second command: when UTEKE_BACKUP_SECOND is set, it is run with sh -c, whether or not 0-6
+#      passed, so that another store is backed up with every Uteke backup (export_backup.sh does
+#      that for a store that exports JSON lines). Its failure leaves this run's Uteke backup
+#      standing, is logged, and makes this script fail.
 # Everything is logged to UTEKE_BACKUP_FOLDER/backup.log.
 # Docker: the host's dockerd through its local socket (DOCKER_HOST is not used).
-#   UTEKE_BACKUP_FOLDER=<folder> sh backup.sh
+#   UTEKE_BACKUP_FOLDER=<folder> [UTEKE_BACKUP_SECOND=<command>] sh backup.sh
 set -eu
 
 if [ -z "${UTEKE_BACKUP_FOLDER:-}" ] || [ ! -d "$UTEKE_BACKUP_FOLDER" ]; then
@@ -52,17 +56,31 @@ remove_throwaway() {
   docker rm -f "$VERIFY" >/dev/null 2>&1 || true
   docker volume rm "$VERIFY_VOL" >/dev/null 2>&1 || true
 }
+verified=
 finish() {
   status=$?
   remove_throwaway
   if [ "$status" -eq 0 ]; then
     echo "== $STAMP OK $(cat "$OUT/$NAME.count")"
   else
-    echo "-- retention skipped: this run's backup did not pass verification, nothing deleted"
+    [ -n "$verified" ] || echo "-- retention skipped: this run's backup did not pass verification, nothing deleted"
     echo "== $STAMP FAILED (exit $status)"
   fi
+  if [ -n "${UTEKE_BACKUP_SECOND:-}" ]; then
+    second=0
+    sh -c "$UTEKE_BACKUP_SECOND" || second=$?
+    if [ "$second" -eq 0 ]; then
+      echo "== $STAMP second command OK"
+    else
+      echo "== $STAMP second command FAILED (exit $second)"
+      [ "$status" -ne 0 ] || status=$second
+    fi
+  fi
+  exit "$status"
 }
 trap finish EXIT
+# systemd stops a run that takes too long with SIGTERM: the log says so.
+trap 'echo "stopped by SIGTERM"; exit 143' TERM
 remove_throwaway
 
 # The throwaway server runs the live container's image, by the name:tag the live container was started with;
@@ -120,7 +138,8 @@ tar -cf - -C "$OUT" "$NAME.ndjson" -C "$TOOLS" uteke_backup_verify_server.py \
     sh -c "mkdir -p /tmp/in && tar -C /tmp/in -xf - && python /tmp/in/uteke_backup_verify_server.py /tmp/in/$NAME.ndjson"
 
 # Reached only when every check above passed (set -e): the backup is verified, so retention
-# may now delete expired backups (14 days, never fewer than the 14 newest verified ones).
+# may now delete the backups beyond the newest ones it keeps.
 printf '%s\tverified\t-\n' "$STAMP" >> "$OUT/backups.manifest"
+verified=1
 echo "-- retention"
-sh "$TOOLS/retention.sh" "$OUT" "$STAMP" 14 14 "$BACKUP_VOL" "$PY"
+sh "$TOOLS/retention.sh" "$OUT" "$BACKUP_VOL" "$PY"
