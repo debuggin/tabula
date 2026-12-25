@@ -154,7 +154,7 @@ The config sets two upstream keys as well, and the guard requires both:
     EXPORT_COUNT=<command that prints the number of records>
     EXPORT_SETTINGS=<command that prints what the store keeps outside its records>
     ```
-  - To read such a backup back, set the settings from `.settings` in an empty store first, then import the `.jsonl`: a store can refuse records that use a setting it does not have.
+  - Restoring one: see [Another store](#another-store) below.
 - **Compare with live:** `uteke_backup.py digest /data/uteke.db live > d.json`, then `uteke_backup_compare.py <backup>.ndjson d.json`.
 
 ## Restore
@@ -164,3 +164,16 @@ The config sets two upstream keys as well, and the guard requires both:
    - The script refuses an existing volume or database, rebuilds the FTS indexes, checks every table hash against the manifest, and copies the model cache from the live volume.
 2. To make it the live store: stop and rename the old container (`docker stop memstore-uteke-live && docker rename memstore-uteke-live memstore-uteke-live-old`), point `run_live.sh` at the new volume (or copy its files into a fresh `memstore-uteke-live-data` after keeping the old one), and start it with `run_live.sh`.
 3. Rebuild the vector index with `POST /repair` (write token), then confirm `POST /verify` reports `consistent`.
+
+### Another store
+
+A backup made by `export_backup.sh` is restored with the store's own commands, always into a new, empty store beside the damaged one:
+
+1. Check both files, in the backup folder: `sha256sum -c <name>-<UTC>.jsonl.sha256`.
+2. Create an empty store in a new folder. Make sure the store's command works on that folder and not on the live store: its record count must be 0.
+3. Set the settings the records depend on from `<name>-<UTC>.settings`. Do this before the import: a store can refuse records that use a setting it does not have.
+4. Import `<name>-<UTC>.jsonl`, then write back whatever else `.settings` holds.
+5. Compare before switching over: the record count, and a new export of the restored store against the `.jsonl`.
+6. Keep the damaged store under another name until the restored one has been used.
+
+An import can take far longer than the export did. Try it once before it is needed, and note the time.
