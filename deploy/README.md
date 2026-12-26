@@ -4,8 +4,8 @@
 |---|---|
 | `Dockerfile`, `build.sh` | `sh build.sh <commit>` fetches that commit from the repository, runs its tests, and builds the image `tabula:<first 12 characters of the commit>` |
 | `run_live.sh` | Starts the live server |
-| `install.sh` | Puts the server, its hook and its skill into every agent on this machine, or takes them out |
-| `SKILL.md`, `hooks.json` | The skill, and the hooks for each agent |
+| `install.sh` | Puts the server and its hooks into every agent on this machine, or takes them out |
+| `hooks.json` | The hooks for each agent |
 | `backup.sh`, `retention.sh`, `restore.sh`, `tabula_backup*.py`, `tabula_retention.py`, `systemd/` | Daily verified backup (systemd timer), retention, restore |
 | `beads_backup.sh`, `beads_compare.py` | Backs up a [beads](https://github.com/gastownhall/beads) store with every run of `backup.sh`, and cleans it up |
 
@@ -55,7 +55,7 @@ sh install.sh ask        only makes each agent call
 ```
 
 Run it where the agents run, on Windows (in the shell of Git), Linux or macOS; it needs Python 3.11 or newer. It puts in the
-server, the hooks for Claude Code (`hooks.json`) and the skill (`SKILL.md`). The token goes into the agents' own settings: Claude
+server and the hooks for Claude Code (`hooks.json`). The token goes into the agents' own settings: Claude
 Code gets the one for every tool, Codex and Antigravity the one that only reads.
 
 A second hook of Claude Code, `hooks/ruling_saved.py`, runs in the background when a turn has ended. When the user's own words

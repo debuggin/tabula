@@ -1,5 +1,5 @@
 #!/bin/sh
-# Puts Tabula into every agent on this machine, with its hook and its skill: each account of Claude Code, Codex and
+# Puts Tabula into every agent on this machine, with its hooks: each account of Claude Code, Codex and
 # Antigravity, on Windows, Linux and macOS.
 #   TABULA_CREDENTIALS=<folder> sh install.sh [show]      says what would change, and changes nothing
 #   TABULA_CREDENTIALS=<folder> sh install.sh put         changes it, then makes each agent call the server
