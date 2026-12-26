@@ -10,9 +10,10 @@ use super::*;
 
 /// Every index of the tables, with a question it is there for. An index that is not here is one too many; one that no
 /// question uses is as good as taken away.
-const INDEXES: [&str; 7] = [
+const INDEXES: [&str; 8] = [
     "sqlite_autoindex_projects_1", // a project by its name
-    "sqlite_autoindex_memories_1", // a memory by its id or the beginning of it
+    "sqlite_autoindex_memories_1", // a memory by its id or a part of it
+    "sqlite_autoindex_memories_2", // a memory by its long id
     "memories_living",             // the pages of the list, and how many there are
     "memories_project",            // whether a project has a memory
     "links_back",                  // the links of the second of a pair; those of the first are found by the table's key
@@ -56,7 +57,7 @@ pub(super) fn asked() -> Store {
     };
     store.change(&four, &change).unwrap();
     store.forget(&two, "why").unwrap();
-    assert_eq!(store.find(&four[..30]).unwrap(), four);
+    assert_eq!(store.find(&four[2..]).unwrap(), four);
     let (memory, links, events) = store.read(&four).unwrap();
     assert_eq!((links.len(), events.len()), (1, 3));
     for project in [None, Some("alpha")] {
@@ -118,8 +119,11 @@ fn every_question_finds_its_rows_by_an_index() {
             if let Some(at) = words.iter().position(|word| *word == "INDEX") {
                 used.insert(words[at + 1].to_string());
             }
-            // The projects are few. `p` is the page that was found, and `l` the links of one memory.
-            let meant = ["p", "l"].contains(&words[1]) || step.contains("VIRTUAL TABLE");
+            // A part of an id is sought in all of them, but only in their index. The projects are few. `p` is the page that was
+            // found, `l` the links of one memory, and a constant row is no table.
+            let meant = ["p", "l", "CONSTANT"].contains(&words[1])
+                || step.contains("VIRTUAL TABLE")
+                || step == "SCAN memories USING COVERING INDEX sqlite_autoindex_memories_1";
             if step.contains("AUTOMATIC") || words[0] == "SCAN" && !meant {
                 whole.push(format!("{step}: {sql}"));
             }
@@ -144,23 +148,33 @@ fn the_tables_refuse_what_cannot_be() {
         assert!(told.contains("constraint failed") || told.contains("cannot store"), "{what}: {told}");
     };
     let time = "'2026-01-01T00:00:00+00:00'";
-    let memory = |id: &str, project: &str, text: &str, pinned: &str, source: &str, at: &str, way: &str| {
+    let with_long = |id: &str, long_id: &str, project: &str, text: &str, pinned: &str, source: &str, at: &str, way: &str| {
         format!(
-            "INSERT INTO memories (id, project, text, pinned, source, created_at, way, embedding)
-             VALUES ({id}, {project}, {text}, {pinned}, {source}, {at}, {way}, x'00')"
+            "INSERT INTO memories (id, long_id, project, text, pinned, source, created_at, way, embedding)
+             VALUES ({id}, {long_id}, {project}, {text}, {pinned}, {source}, {at}, {way}, x'00')"
         )
     };
-    store.db.execute(&memory("'ab'", "NULL", "'t'", "0", "NULL", time, "0"), []).expect("one whose vector is still to be made");
+    let memory = |id: &str, project: &str, text: &str, pinned: &str, source: &str, at: &str, way: &str| {
+        with_long(id, "'74' || lower(hex(randomblob(15)))", project, text, pinned, source, at, way)
+    };
+    store.db.execute(&memory("'t-22222'", "NULL", "'t'", "0", "NULL", time, "0"), []).expect("one whose vector is still to be made");
     refused("a project without a name", "INSERT INTO projects (name) VALUES ('')");
     refused("a project twice", "INSERT INTO projects (name) VALUES ('alpha')");
-    refused("an id twice", &memory("'ab'", "NULL", "'t'", "0", "NULL", time, "0"));
-    refused("an id that nobody can ask for", &memory("'XY'", "NULL", "'t'", "0", "NULL", time, "0"));
-    refused("a project that is not there", &memory("'ac'", "99", "'t'", "0", "NULL", time, "0"));
-    refused("an empty text", &memory("'ac'", "NULL", "''", "0", "NULL", time, "0"));
-    refused("half a pin", &memory("'ac'", "NULL", "'t'", "2", "NULL", time, "0"));
-    refused("an empty source", &memory("'ac'", "NULL", "'t'", "0", "''", time, "0"));
-    refused("a time of another zone", &memory("'ac'", "NULL", "'t'", "0", "NULL", "'2026-01-01T00:00:00+02:00'", "0"));
-    refused("a vector that is too short", &memory("'ac'", "NULL", "'t'", "0", "NULL", time, "1"));
+    refused("an id twice", &memory("'t-22222'", "NULL", "'t'", "0", "NULL", time, "0"));
+    refused("an id of another kind", &memory("'p-22222'", "NULL", "'t'", "0", "NULL", time, "0"));
+    refused("an id with a sign that is not drawn", &memory("'t-2222l'", "NULL", "'t'", "0", "NULL", time, "0"));
+    refused("a long id that is too short", &with_long("'t-22223'", "'74'", "NULL", "'t'", "0", "NULL", time, "0"));
+    let task = "'70' || lower(hex(randomblob(15)))";
+    refused("a long id of another tool", &with_long("'t-22223'", task, "NULL", "'t'", "0", "NULL", time, "0"));
+    let long = "(SELECT long_id FROM memories WHERE n = 1)";
+    refused("a long id twice", &with_long("'t-22223'", long, "NULL", "'t'", "0", "NULL", time, "0"));
+    refused("an id that is too short", &memory("'t-2222'", "NULL", "'t'", "0", "NULL", time, "0"));
+    refused("a project that is not there", &memory("'t-22223'", "99", "'t'", "0", "NULL", time, "0"));
+    refused("an empty text", &memory("'t-22223'", "NULL", "''", "0", "NULL", time, "0"));
+    refused("half a pin", &memory("'t-22223'", "NULL", "'t'", "2", "NULL", time, "0"));
+    refused("an empty source", &memory("'t-22223'", "NULL", "'t'", "0", "''", time, "0"));
+    refused("a time of another zone", &memory("'t-22223'", "NULL", "'t'", "0", "NULL", "'2026-01-01T00:00:00+02:00'", "0"));
+    refused("a vector that is too short", &memory("'t-22223'", "NULL", "'t'", "0", "NULL", time, "1"));
     refused("gone at no time", "UPDATE memories SET gone_at = 'yesterday'");
     let link = |a: i64, b: i64, at: &str| format!("INSERT INTO links (a, b, created_at) VALUES ({a}, {b}, {at})");
     refused("a link to itself", &link(1, 1, time));
@@ -212,7 +226,7 @@ fn the_connection_is_set_as_it_should_be() {
     let file = std::env::temp_dir().join(format!("tabula-settings-{}.db", uuid::Uuid::now_v7()));
     let store = Store::open(&file).unwrap();
     let setting = |name: &str| texts(&store.db, &format!("SELECT CAST({name} AS TEXT) FROM pragma_{name}")).remove(0);
-    assert_eq!(["journal_mode", "synchronous", "foreign_keys", "user_version"].map(setting), ["wal", "2", "1", "2"]);
+    assert_eq!(["journal_mode", "synchronous", "foreign_keys", "user_version"].map(setting), ["wal", "2", "1", "3"]);
     drop(store);
     std::fs::remove_file(file).unwrap();
 }

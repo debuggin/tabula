@@ -31,7 +31,7 @@ pub struct Tools {
 /// What the tools say about themselves (MCP `tools/list`). Claude Code and Antigravity show an agent only their names at first,
 /// unless a tool has the mark `alwaysLoad`.
 pub fn descriptions() -> Vec<Value> {
-    let id = json!({"type": "string", "description": "The memory's id, or as much of its beginning as names one memory"});
+    let id = json!({"type": "string", "description": "The memory's id"});
     let project = |what: &str| json!({"type": "string", "description": what});
     let pinned = json!({"type": "boolean", "description": "Marks a memory that matters all the time; list can show only these"});
     let global = |what: &str| json!({"type": "boolean", "description": what});
@@ -686,7 +686,8 @@ mod tests {
                 let (page, total) = store.list(None, None, None, offset, 100).unwrap();
                 let answer = listed(&[], page, offset, total, most);
                 assert!(fence(&answer).len() <= most);
-                let ids: Vec<String> = answer.lines().filter_map(|l| l.split_once(" | ")).map(|(head, _)| head[..36].to_string()).collect();
+                let ids = answer.lines().filter(|l| l.contains(" | ")).filter_map(|l| l.split(' ').next());
+                let ids: Vec<String> = ids.map(str::to_string).collect();
                 assert!(answer.starts_with(&format!("1503 memories, here {} from offset {offset}\n", ids.len())), "{answer}");
                 offset += ids.len();
                 assert!(offset == total || answer.ends_with(&format!("\n{} more: offset {offset}", total - offset)), "{answer}");

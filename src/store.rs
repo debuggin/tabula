@@ -10,7 +10,9 @@ use rusqlite::{Connection, Params, Row, Transaction, params};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::embed::{Embedder, WAY};
+use crate::ids;
 
+mod find;
 mod moves;
 #[cfg(test)]
 mod tests;
@@ -18,8 +20,12 @@ mod tests;
 /// More than there are statements, so that each is prepared once and kept.
 const STATEMENTS: usize = 64;
 
+/// What the ids of memories begin with.
+const LETTER: u8 = b't';
+
 pub struct Memory {
     n: i64,
+    /// The short one; the long one is only in the file.
     pub id: String,
     /// None: it is global.
     pub project: Option<String>,
@@ -225,7 +231,7 @@ fn place_number(db: &Connection, place: Place) -> Result<Option<i64>, String> {
 
 /// The memories linked to this one, in the order they were linked.
 fn links(db: &Connection, n: i64) -> Result<Vec<Memory>, String> {
-    let sql = "SELECT m.* FROM linked l JOIN memories_shown m ON m.n = l.other WHERE l.memory = ?1 ORDER BY l.created_at, m.id";
+    let sql = "SELECT m.* FROM linked l JOIN memories_shown m ON m.n = l.other WHERE l.memory = ?1 ORDER BY l.created_at, m.n";
     rows(db, sql, [n], memory)
 }
 
@@ -350,22 +356,9 @@ impl Store {
         Ok(done)
     }
 
-    /// The whole id of the one memory whose id begins with `start`.
-    pub fn find(&self, start: &str) -> Result<String, String> {
-        let start = start.trim().to_ascii_lowercase();
-        if start.is_empty() || !start.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
-            return Err(format!("'{start}' is not an id"));
-        }
-        let sql = "SELECT * FROM memories_shown WHERE id >= ?1 AND id < ?1 || 'g' ORDER BY id";
-        let mut found = rows(&self.db, sql, [&start], memory)?;
-        match found.len() {
-            0 => Err(format!("no memory has the id {start}")),
-            1 => Ok(found.remove(0).id),
-            n => {
-                let lines: Vec<String> = found.iter().map(|m| format!("{} | {}", m.id, first_line(&m.text))).collect();
-                Err(format!("{n} memories have an id that begins with {start}:\n{}", lines.join("\n")))
-            }
-        }
+    /// The id of the memory with this short or long id, or of the only one whose short id has this in it.
+    pub fn find(&self, id: &str) -> Result<String, String> {
+        find::find(&self.db, id)
     }
 
     /// The projects that have a memory, also one that is gone.
@@ -480,11 +473,11 @@ impl Store {
                 .or(new.own_project.map(Place::Project))
                 .ok_or("no project: give one, or global: true, or name your own in the Project header of the MCP settings")?;
             let pinned = new.pinned.unwrap_or_else(|| old.iter().any(|m| m.pinned));
-            let id = uuid::Uuid::now_v7().to_string();
-            let sql = "INSERT INTO memories (id, project, text, pinned, source, created_at, way, embedding)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+            let (id, long_id) = ids::new_ids(db, LETTER, "memories").map_err(failed)?;
+            let sql = "INSERT INTO memories (id, long_id, project, text, pinned, source, created_at, way, embedding)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
             let project = place_number(db, place)?;
-            run(db, sql, params![id, project, new.text, pinned, new.source, now(), WAY, blob(new.embedding)])?;
+            run(db, sql, params![id, long_id, project, new.text, pinned, new.source, now(), WAY, blob(new.embedding)])?;
             let n = db.last_insert_rowid();
             take_place(db, n, &old, new.reason)?;
             changed.extend(old.iter().map(|m| m.n).chain([n]));

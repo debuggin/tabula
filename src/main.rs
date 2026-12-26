@@ -13,6 +13,7 @@
 mod broad;
 mod caller;
 mod embed;
+mod ids;
 mod mcp;
 mod store;
 mod tools;

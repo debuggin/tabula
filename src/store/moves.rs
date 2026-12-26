@@ -34,7 +34,7 @@ pub(super) struct Step {
 }
 
 /// A change of `schema.sql` is a new step here; the version follows from it.
-pub(super) const NOW: Tables = Tables { schema: include_str!("schema.sql"), first: 2, steps: &[] };
+pub(super) const NOW: Tables = Tables { schema: include_str!("schema.sql"), first: 3, steps: &[] };
 
 impl Tables<'_> {
     pub const fn version(&self) -> i64 {

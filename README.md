@@ -16,6 +16,9 @@ that run on the processor, one to find memories and one to check new ones; no te
 | `link` | Ties two memories that belong together |
 | `list` | Goes through all of them, page by page |
 
+The store gives each memory its id, `t-` and five signs drawn at random, and never the same one twice, also not that of a
+memory that is gone. Any part of it will do where only one memory has it; where several do, they are named.
+
 Nothing changes a memory but these calls. A memory that is replaced or forgotten is no longer found; `read` still shows it
 and says when, why and by what it was replaced.
 
@@ -69,6 +72,8 @@ The matcher has the name the server has in the settings. Codex shows an agent th
 | `src/caller.rs` | Which agent calls, the main one or one that it started |
 | `src/tools.rs` | The seven tools: their texts and their answers |
 | `src/store.rs` | The SQLite file: memories, links, history, both searches; its settings |
+| `src/store/find.rs` | Which memory an id means |
+| `src/ids.rs` | How ids are made, and which tool made one; the same file in [Pensum](https://github.com/debuggin/pensum) |
 | `src/store/schema.sql` | The tables, with what each key, index, view and check is for |
 | `src/embed.rs` | The embedding model |
 | `src/broad.rs` | The model that says whether a text holds more than one thing, and the program that runs it |

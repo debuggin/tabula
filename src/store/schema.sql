@@ -1,6 +1,6 @@
 -- The tables of the store. A change here needs a new step in moves.rs, which brings a store in use to it.
 --
--- A memory is never deleted, so its number and its id are never used again. All times are texts in UTC, so that they sort.
+-- A memory is never deleted, so its number and its ids are never used again. All times are texts in UTC, so that they sort.
 --
 -- Every index is there for the questions named beside it; the test in tests.rs fails when a question reads a whole table,
 -- and when an index is used by none. No statistics are kept: a question is answered the same way in a store of any size.
@@ -12,7 +12,9 @@ CREATE TABLE projects (
 
 CREATE TABLE memories (
     n INTEGER PRIMARY KEY,
-    id TEXT NOT NULL UNIQUE CHECK (id <> '' AND id NOT GLOB '*[^0-9a-f-]*'),
+    -- Both are drawn at random by src/ids.rs, behind the letter of this program. The short one is what everybody sees and gives; the long one stands beside it.
+    id TEXT NOT NULL UNIQUE CHECK (id GLOB 't-?????' AND substr(id, 3) NOT GLOB '*[^2-9b-df-hjkmnp-tv-z]*'),
+    long_id TEXT NOT NULL UNIQUE CHECK (length(long_id) = 32 AND long_id GLOB '74*' AND long_id NOT GLOB '*[^0-9a-f]*'),
     project INTEGER REFERENCES projects(n), -- without one it is global
     text TEXT NOT NULL CHECK (text <> ''),
     pinned INTEGER NOT NULL CHECK (pinned IN (0, 1)),
