@@ -51,6 +51,7 @@ a hook says it just before the call; it stands once in the `settings.json` of ea
       "headers": { "Authorization": "Bearer $UTEKE_TOKEN" }, "allowedEnvVars": ["UTEKE_TOKEN"] } ] } ] } }
 ```
 
+[deploy/install.sh](deploy/README.md#putting-it-into-the-agents) puts all of this into the settings of each agent.
 The matcher has the name the server has in the settings. Codex shows an agent the tools from the start only with
 `direct_only_tool_namespaces = ["mcp__uteke"]` below `[features.code_mode]` in its `config.toml`.
 
