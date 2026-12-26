@@ -1,0 +1,168 @@
+"""python test_ruling_saved.py: the hook as a process of its own on written transcripts, with a stand-in for claude that answers, is slow or breaks. All cases run at once."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+START = """
+import subprocess, sys
+sys.path.insert(0, sys.argv[1]); sys.argv = [sys.argv[1] + "/ruling_saved.py", *sys.argv[2:]]
+import ruling_saved
+run = subprocess.run
+subprocess.run = lambda command, **more: run([sys.executable, "-c", sys.argv[1], *command[1:]], **more)
+ruling_saved.SECONDS = 5
+sys.exit(ruling_saved.main())
+"""
+SAY = "import json,sys; asked = sys.stdin.buffer.read().decode(); print(json.dumps({'is_error': False, 'result': %s}))"
+RULE = "every file goes in the folder kiwi"
+YES, NO = SAY % repr(RULE), SAY % "'none'"
+NEVER = "raise SystemExit('the model must not be asked')"
+
+
+def person(text, prompt="now", **more):
+    return {"type": "user", "promptId": prompt, "uuid": str(uuid.uuid4()), "origin": {"kind": "human"}, "message": {"role": "user", "content": text}, **more}
+
+
+def notice(text, prompt="now"):
+    return person(text, prompt, origin={"kind": "task-notification"})
+
+
+def meanwhile(text, kind="human"):
+    return {"type": "attachment", "uuid": str(uuid.uuid4()), "attachment": {"type": "queued_command", "source_uuid": str(uuid.uuid4()), "prompt": [{"type": "text", "text": text}], "origin": {"kind": kind}}}
+
+
+def agent(text="Done."):
+    return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+
+def call(name, refused=False, prompt="now"):
+    use = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": name, "input": {}}]}}
+    result = {"type": "tool_result", "tool_use_id": "t1", "content": "...", **({"is_error": True} if refused else {})}
+    return [use, {"type": "user", "promptId": prompt, "uuid": str(uuid.uuid4()), "message": {"role": "user", "content": [result]}}]
+
+
+END = {"type": "system", "subtype": "stop_hook_summary"}
+OLD = [person("hello", "old"), agent("Hello."), END]
+WOKEN, SILENT, SAID = "woken", "silent", "said"
+# name: (records, stand-in for claude, what happens, words that have to be in the line)
+CASES = {
+    "a ruling not saved": ([*OLD, person(RULE), agent()], YES, WOKEN, RULE),
+    "no ruling": ([*OLD, person("how far are we?"), agent()], NO, SILENT, ""),
+    "none with a reason": ([*OLD, person("how far are we?"), agent()], SAY % "'It only asks.\\n\\nnone.'", SILENT, ""),
+    "a ruling that begins with none": ([*OLD, person("none of these go in kiwi"), agent()], SAY % "'none of these go in kiwi'", WOKEN, "none of these"),
+    "saved with remember": ([*OLD, person(RULE), *call("mcp__tabula__remember"), agent()], NEVER, SILENT, ""),
+    "saved with change": ([*OLD, person(RULE), *call("mcp__tabula__change"), agent()], NEVER, SILENT, ""),
+    "tabula refused to save": ([*OLD, person(RULE), *call("mcp__tabula__remember", refused=True), agent()], YES, WOKEN, RULE),
+    "only read": ([*OLD, person(RULE), *call("mcp__tabula__recall"), agent()], YES, WOKEN, RULE),
+    "saved in the turn before": ([person("hello", "old"), *call("mcp__tabula__remember", prompt="old"), END, person(RULE), agent()], YES, WOKEN, RULE),
+    "sent while the agent worked": ([*OLD, notice("a build ended"), agent(), meanwhile(RULE), agent()], YES, WOKEN, RULE),
+    "in a turn that was broken off": ([*OLD, person(RULE, "broken"), agent(), person("go on"), agent()], YES, WOKEN, RULE),
+    "judged at the end before": ([*OLD, person(RULE, "before"), agent(), END, notice("Stop hook feedback"), agent()], NEVER, SILENT, ""),
+    "the end of this turn is written already": ([*OLD, person(RULE), agent(), END], YES, WOKEN, RULE),
+    "the next turn has begun": ([*OLD, person(RULE), agent(), END, person("other", "next"), *call("mcp__tabula__remember", prompt="next")], YES, WOKEN, RULE),
+    "only a notice": ([*OLD, notice(RULE), agent()], NEVER, SILENT, ""),
+    "another agent writes": ([*OLD, person(RULE, origin={"kind": "peer"}), meanwhile(RULE, "peer"), agent()], NEVER, SILENT, ""),
+    "a worker without a person": ([{k: v for k, v in person(RULE).items() if k != "origin"}, agent()], NEVER, SILENT, ""),
+    "a subagent in the same file": ([*OLD, person("go"), {**person(RULE), "isSidechain": True}, agent()], SAY % "'none' if 'kiwi' not in asked else 'go'", SILENT, ""),
+    "only pasted text": ([*OLD, person(f'<pasted_content id="a1">\n{RULE}\n</pasted_content id="a1">'), agent()], NEVER, SILENT, ""),
+    "the first turn of all": ([person(RULE), agent()], YES, WOKEN, RULE),
+    "the agent's words go along": ([*OLD, agent("Shall all files go in kiwi?"), person("yes always"), agent()], SAY % "'yes always' if 'Shall all files go in kiwi?' in asked else 'none'", WOKEN, "yes always"),
+    "odd signs": ([*OLD, person('кажды файл "kiwi" \u202e\U0001f95d\u0000 \\ %s {x}'), agent()], SAY % r"'кажды файл \"kiwi\"'", WOKEN, "кажды файл"),
+    "a lone half of a sign": ([*OLD, person("kiwi \ud83e only"), agent()], SAY % "'none'", SILENT, ""),
+    "a very long message": ([*OLD, person("word " * 400_000 + RULE), agent()], SAY % f"{RULE!r} if len(asked) > 2_000_000 else 'none'", WOKEN, RULE),
+    "a turn of 60 MB": ([*OLD, person(RULE), *[agent("x" * 1_000_000)] * 60], YES, WOKEN, RULE),
+    "slow": ([*OLD, person(RULE), agent()], "import time; time.sleep(60)", SAID, "no answer within 5 seconds"),
+    "nonsense": ([*OLD, person(RULE), agent()], SAY % "'<html>502 Bad Gateway</html>'", SAID, "not in the user's words"),
+    "no JSON": ([*OLD, person(RULE), agent()], "print('hello')", SAID, "claude ended with 0"),
+    "other JSON": ([*OLD, person(RULE), agent()], "print('[1]')", SAID, "claude ended with 0"),
+    "an empty answer": ([*OLD, person(RULE), agent()], SAY % "''", SAID, "claude said"),
+    "only signs": ([*OLD, person(RULE), agent()], SAY % "'...'", SAID, "not in the user's words"),
+    "token refused": ([*OLD, person(RULE), agent()], "import json; print(json.dumps({'is_error': True, 'result': 'Invalid API key'})); raise SystemExit(1)", SAID, "Invalid API key"),
+    "it breaks": ([*OLD, person(RULE), agent()], "raise SystemExit('no memory left')", SAID, "no memory left"),
+    "a huge answer": ([*OLD, person(RULE), agent()], "print('x' * 20_000_000)", SAID, "claude ended with 0"),
+}
+
+
+def play(name):
+    records, stand_in, _, _ = CASES[name]
+    folder = tempfile.mkdtemp(prefix="ruling saved ü ")
+    try:
+        shutil.copy(os.path.join(HERE, "ruling_saved.py"), folder)
+        path = os.path.join(folder, "a b.jsonl")
+        with open(path, "w", encoding="utf-8", newline="\n") as file:
+            file.write('{"type":"half a li\n' + "".join(json.dumps(record, separators=(",", ":")) + "\n" for record in records))
+        said = json.dumps({"session_id": "s", "transcript_path": path, "prompt_id": "now", "stop_hook_active": False})
+        done = subprocess.run([sys.executable, "-c", START, folder, stand_in], input=said.encode(), capture_output=True)
+        log = os.path.join(folder, "ruling_saved.log")
+        written = ""
+        if os.path.exists(log):
+            with open(log, encoding="utf-8") as file:
+                written = file.read()
+        return done.returncode, done.stdout.decode(), done.stderr.decode(), written
+    finally:
+        shutil.rmtree(folder)
+
+
+class RulingSaved(unittest.TestCase):
+    maxDiff = None
+
+    def test_cases(self):
+        with ThreadPoolExecutor(16) as pool:
+            for name, (code, out, err, log) in zip(CASES, pool.map(play, CASES)):
+                _, _, wanted, words = CASES[name]
+                with self.subTest(name):
+                    if wanted == WOKEN:
+                        self.assertEqual((code, out, log), (2, "", ""), err)
+                        self.assertIn(words, err)
+                        self.assertNotIn("\n", err)
+                    elif wanted == SILENT:
+                        self.assertEqual((code, out, err, log), (0, "", "", ""))
+                    else:
+                        self.assertEqual((code, out), (2, ""))
+                        self.assertIn(words, err)
+                        self.assertIn(RULE, err)
+                        self.assertNotIn("\n", err)
+                        self.assertIn(words, log)
+                        self.assertEqual(log.count("\n"), 1)
+
+    def direct(self, given, wanted, **more):
+        folder = tempfile.mkdtemp()
+        try:
+            shutil.copy(os.path.join(HERE, "ruling_saved.py"), folder)
+            path = os.path.join(folder, "t.jsonl")
+            with open(path, "w", encoding="utf-8") as file:
+                file.write("".join(json.dumps(record, separators=(",", ":")) + "\n" for record in [*OLD, person(RULE), agent()]))
+            done = subprocess.run([sys.executable, os.path.join(folder, "ruling_saved.py")], input=given.replace(b"PATH", json.dumps(path).encode()), capture_output=True, **more)
+            self.assertEqual((done.returncode, done.stdout), (wanted, b""))
+            log = os.path.join(folder, "ruling_saved.log")
+            if not os.path.exists(log):
+                return done.stderr.decode(), ""
+            with open(log, encoding="utf-8") as file:
+                return done.stderr.decode(), file.read()
+        finally:
+            shutil.rmtree(folder)
+
+    def test_no_claude(self):
+        env = {name: value for name, value in os.environ.items() if name.upper() != "PATH"} | {"PATH": ""}
+        line, log = self.direct(b'{"session_id":"s","transcript_path":PATH,"prompt_id":"now"}', 2, env=env)
+        self.assertIn("claude did not start", line)
+        self.assertIn(RULE, line)
+        self.assertIn("claude did not start", log)
+
+    def test_no_transcript(self):
+        self.assertEqual(self.direct(b'{"session_id":"s","transcript_path":"nowhere.jsonl","prompt_id":"now"}', 0), ("", ""))
+
+    def test_no_input(self):
+        line, log = self.direct(b"", 0)
+        self.assertEqual(line, "")
+        self.assertIn("JSONDecodeError", log)
+
+
+if __name__ == "__main__":
+    unittest.main()

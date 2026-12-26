@@ -12,6 +12,19 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{python}",
+            "args": ["{hooks}/ruling_saved.py"],
+            "asyncRewake": true,
+            "timeout": 60
+          }
+        ]
+      }
     ]
   }
 }

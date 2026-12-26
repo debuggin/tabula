@@ -54,8 +54,13 @@ sh install.sh ask        only makes each agent call
 ```
 
 Run it where the agents run, on Windows (in the shell of Git), Linux or macOS; it needs Python 3.11 or newer. It puts in the
-server, the hook for Claude Code (`hooks.json`) and the skill (`SKILL.md`). The token goes into the agents' own settings: Claude
+server, the hooks for Claude Code (`hooks.json`) and the skill (`SKILL.md`). The token goes into the agents' own settings: Claude
 Code gets the one for every tool, Codex and Antigravity the one that only reads.
+
+A second hook of Claude Code, `hooks/ruling_saved.py`, runs in the background when a turn has ended. When the user's own words
+hold a ruling and nothing was saved, it wakes the agent once with these words; for that it asks a model through `claude -p`, on the
+same account. It does nothing for agents no person writes to, and nobody waits for it. When the model gives no answer, the agent is
+told so once, and the cause goes into `ruling_saved.log` beside the program. `python hooks/test_ruling_saved.py` tests it.
 
 The program behind it is `deploy/agents.py` of [Pensum](https://github.com/debuggin/pensum), whose clone lies beside this one
 (`../pensum`); without it `install.sh` stops and names the path. Pensum's README says which entries it makes. When this server
