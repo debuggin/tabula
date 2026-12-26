@@ -116,7 +116,7 @@ pub fn descriptions() -> Vec<Value> {
                 "global": global("true: only the global ones; false: only the others"),
                 "pinned": {"type": "boolean", "description": "Only the pinned ones, or only the others"},
                 "offset": {"type": "integer", "minimum": 0, "description": "How many to pass over (0)"},
-                "limit": {"type": "integer", "minimum": 1, "description": "How many to show (100)"},
+                "limit": {"type": "integer", "minimum": 1, "description": "The most to show (100)"},
             }),
             &[],
         ),
@@ -178,23 +178,30 @@ impl Arguments {
 }
 
 impl Tools {
-    /// Runs a tool for an agent whose settings name `own_project`; none when there is no such tool.
-    pub async fn call(&self, name: &str, arguments: Map<String, Value>, own_project: Option<&str>) -> Option<Result<String, String>> {
+    /// Runs a tool for an agent whose settings name `own_project` and whose program shows it an answer of up to `most` bytes; none
+    /// when there is no such tool.
+    pub async fn call(
+        &self,
+        name: &str,
+        arguments: Map<String, Value>,
+        own_project: Option<&str>,
+        most: usize,
+    ) -> Option<Result<String, String>> {
         let given = Arguments(arguments);
         let own_project = own_project.map(str::to_string);
         Some(match name {
-            "recall" => self.recall(given).await,
+            "recall" => self.recall(given, most).await,
             "read" => self.read(given).await,
             "remember" => self.remember(given, own_project).await,
             "change" => self.change(given, own_project).await,
             "forget" => self.forget(given).await,
             "link" => self.link(given).await,
-            "list" => self.list(given, own_project).await,
+            "list" => self.list(given, own_project, most).await,
             _ => return None,
         })
     }
 
-    async fn recall(&self, mut given: Arguments) -> Result<String, String> {
+    async fn recall(&self, mut given: Arguments, most: usize) -> Result<String, String> {
         let questions = given.texts("questions")?;
         let exact = given.flag("exact")?.unwrap_or(false);
         let project = given.text("project")?;
@@ -204,7 +211,7 @@ impl Tools {
             return Err("questions is missing: a list with one question for each thing you want to know".into());
         }
         let vectors = if exact { None } else { Some(self.embedder.questions(&questions).await?) };
-        self.store.with(move |store| recalled(store, &questions, vectors.as_deref(), project, limit)).await
+        self.store.with(move |store| recalled(store, &questions, vectors.as_deref(), project, limit, most)).await
     }
 
     async fn read(&self, mut given: Arguments) -> Result<String, String> {
@@ -375,7 +382,7 @@ impl Tools {
             .await
     }
 
-    async fn list(&self, mut given: Arguments, own: Option<String>) -> Result<String, String> {
+    async fn list(&self, mut given: Arguments, own: Option<String>, most: usize) -> Result<String, String> {
         let (project, global, pinned) = (given.text("project")?, given.flag("global")?, given.flag("pinned")?);
         let (offset, limit) = (given.number("offset", 0)?.unwrap_or(0), given.number("limit", 1)?.unwrap_or(100));
         given.done()?;
@@ -384,56 +391,109 @@ impl Tools {
                 let mut answer = Vec::new();
                 let project = view(store, project, own.as_deref(), &mut answer)?;
                 let (page, total) = store.list(project.as_deref(), global, pinned, offset, limit)?;
-                let end = offset + page.len();
-                answer.push(format!("{total} memories, here {} from offset {offset}", page.len()));
-                answer.extend(page.iter().map(|m| format!("{} | {}", head(m), m.text)));
-                if end < total {
-                    answer.push(format!("{} more: offset {end}", total - end));
-                }
-                Ok(answer.join("\n"))
+                Ok(listed(&answer, page, offset, total, most))
             })
             .await
     }
 }
 
 /// What each question finds, by the meaning when it has a vector and by the words themselves otherwise. All projects are
-/// searched unless one is named.
+/// searched unless one is named. As the agent gets it, with the fence, the answer has at most `most` bytes.
 fn recalled(
     store: &Store,
     questions: &[String],
     vectors: Option<&[Vec<f32>]>,
     project: Option<String>,
     limit: usize,
+    most: usize,
 ) -> Result<String, String> {
     let mut answer = Vec::new();
     let project = view(store, project, None, &mut answer)?;
-    let mut told: HashMap<String, usize> = HashMap::new();
+    let mut found = Vec::new();
     for (n, question) in questions.iter().enumerate() {
         let hits = match vectors {
             None => store.by_words(question, project.as_deref(), limit)?,
             Some(vectors) => store.by_meaning(&vectors[n], project.as_deref(), limit)?,
         };
-        answer.push(format!("## {}. {question}", n + 1));
-        if hits.is_empty() {
-            answer.push("nothing found".into());
-        }
+        let mut finds = Vec::new();
         for Hit { memory, score } in hits {
             let score = score.map(|score| format!(" {score:.2}")).unwrap_or_default();
-            let head = format!("{}{score} {}", memory.id, place(&memory));
-            let first = *told.entry(memory.id.clone()).or_insert(n);
-            if first < n {
-                answer.push(format!("{head} | see question {}", first + 1));
-                continue;
-            }
-            answer.push(format!("{head} | {}", memory.text));
+            let mut rest = memory.text.clone();
             if memory.project.is_none() {
                 for own in store.linked_in(project.as_deref(), &memory)? {
-                    answer.push(format!("  linked to it in {}: {} | {}", place(&own), own.id, first_line(&own.text)));
+                    rest.push_str(&format!("\n  linked to it in {}: {} | {}", place(&own), own.id, first_line(&own.text)));
                 }
             }
+            finds.push(Find { head: format!("{}{score} {}", memory.id, place(&memory)), id: memory.id, rest });
+        }
+        found.push((question.as_str(), finds));
+    }
+    let all: Vec<usize> = found.iter().map(|(_, finds)| finds.len()).collect();
+    let whole = told(&answer, &found, &all);
+    if fence(&whole).len() <= most {
+        return Ok(whole);
+    }
+    // Too long: in turns each question gets its next best, until none has one that fits.
+    let mut kept = vec![0; found.len()];
+    let mut open: Vec<usize> = (0..found.len()).collect();
+    while !open.is_empty() {
+        open.retain(|&n| {
+            if kept[n] == all[n] {
+                return false;
+            }
+            kept[n] += 1;
+            let fits = fence(&told(&answer, &found, &kept)).len() <= most;
+            kept[n] -= usize::from(!fits);
+            fits
+        });
+    }
+    Ok(told(&answer, &found, &kept))
+}
+
+/// A memory that a question finds: what it is known by there, and its text with what is linked to it.
+struct Find {
+    id: String,
+    head: String,
+    rest: String,
+}
+
+/// The answer with the first `kept` of what each question finds. A memory is told where it comes first, and only named after that.
+fn told(before: &[String], found: &[(&str, Vec<Find>)], kept: &[usize]) -> String {
+    let mut answer = before.to_vec();
+    let mut told: HashMap<&str, usize> = HashMap::new();
+    for (n, ((question, finds), &kept)) in found.iter().zip(kept).enumerate() {
+        answer.push(format!("## {}. {question}", n + 1));
+        if finds.is_empty() {
+            answer.push("nothing found".into());
+        }
+        for Find { id, head, rest } in &finds[..kept] {
+            let first = *told.entry(id).or_insert(n);
+            answer.push(if first < n { format!("{head} | see question {}", first + 1) } else { format!("{head} | {rest}") });
+        }
+        if kept < finds.len() {
+            let how = if found.len() > 1 { ": ask it alone" } else { "" };
+            answer.push(format!("{} more left out{how}", finds.len() - kept));
         }
     }
-    Ok(answer.join("\n"))
+    answer.join("\n")
+}
+
+/// A page of the list. It ends before the memory with which the agent would get more than `most` bytes, but never before its first.
+fn listed(before: &[String], mut page: Vec<Memory>, offset: usize, total: usize, most: usize) -> String {
+    loop {
+        let end = offset + page.len();
+        let mut answer = before.to_vec();
+        answer.push(format!("{total} memories, here {} from offset {offset}", page.len()));
+        answer.extend(page.iter().map(|m| format!("{} | {}", head(m), m.text)));
+        if end < total {
+            answer.push(format!("{} more: offset {end}", total - end));
+        }
+        let answer = answer.join("\n");
+        if page.len() < 2 || fence(&answer).len() <= most {
+            return answer;
+        }
+        page.pop();
+    }
 }
 
 /// The project to look from. One that no memory is in is refused when the call gives it; when the agent's settings name it,
@@ -537,14 +597,125 @@ mod tests {
 
     /// The answer to a question that is most like the memory with this number.
     fn asked(store: &Store, n: usize, project: Option<&str>, limit: usize) -> Result<String, String> {
-        recalled(store, &["which lamp?".into()], Some(&[along(n)]), project.map(str::to_string), limit)
+        recalled(store, &["which lamp?".into()], Some(&[along(n)]), project.map(str::to_string), limit, usize::MAX)
+    }
+
+    /// A store of a size in use: 1500 memories of up to 720 characters about 30 subjects, and three that every question finds.
+    fn large_store() -> (Store, HashMap<String, String>) {
+        let mut store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let mut texts = HashMap::new();
+        for i in 0..1503 {
+            let mut embedding = vec![0.0; 768];
+            // Of one subject the first are the nearest; the three are less near than the first four of each subject.
+            embedding[i % 30] = 1.0 - (i / 30) as f32 / 100.0;
+            if i >= 1500 {
+                embedding[..30].fill(0.965 - (i - 1500) as f32 / 1000.0);
+            }
+            let text = format!("Memory {i} \u{e9} {}end {i}.", "of a lamp. ".repeat(10 + i * 7 % 54));
+            let new = New {
+                text: &text,
+                embedding: &embedding,
+                place: Some(if i % 3 == 0 { Place::Global } else { Place::Project("alpha") }),
+                own_project: None,
+                pinned: None,
+                source: None,
+                replaces: &[],
+                reason: None,
+            };
+            texts.insert(store.remember(&new).unwrap().id, text);
+        }
+        (store, texts)
+    }
+
+    /// What `count` questions find, each about a subject of its own.
+    fn asked_many(store: &Store, count: usize, most: usize) -> String {
+        let questions: Vec<String> = (0..count).map(|n| format!("What holds for the lamps of house {n}?")).collect();
+        let vectors: Vec<Vec<f32>> = (0..count).map(along).collect();
+        recalled(store, &questions, Some(&vectors), None, 10, most).unwrap()
+    }
+
+    #[test]
+    fn many_questions_get_an_answer_that_is_shown_whole() {
+        let (store, texts) = large_store();
+        assert!(fence(&asked_many(&store, 15, usize::MAX)).chars().count() > 50_000, "this is what no program shows");
+        for (meta, least) in [(Value::Null, 4), (json!({"antigravity.google/conversation_id": "1"}), 1)] {
+            let most = crate::caller::shown(&meta);
+            let answer = asked_many(&store, 15, most);
+            let length = fence(&answer).len();
+            assert!(length <= most && length > most - 1000, "{length} of {most}");
+            let mut whole = std::collections::HashSet::new();
+            let parts: Vec<&str> = answer.split("## ").skip(1).collect();
+            assert_eq!(parts.len(), 15);
+            for (n, part) in parts.iter().enumerate() {
+                let mut lines: Vec<&str> = part.lines().skip(1).collect();
+                let more = lines.pop().unwrap();
+                assert!(lines[0].contains(&format!("| Memory {n} ")), "the best answer comes first: {part}");
+                assert!(lines.len() >= least, "{part}");
+                assert_eq!(more, format!("{} more left out: ask it alone", 10 - lines.len()));
+                for line in lines {
+                    let (head, rest) = line.split_once(" | ").unwrap();
+                    let id = head.split(' ').next().unwrap();
+                    match rest.strip_prefix("see question ") {
+                        None => assert!(rest == texts[id] && whole.insert(id), "whole and once: {line}"),
+                        Some(first) => {
+                            let first: usize = first.parse().unwrap();
+                            assert!(first <= n && parts[first - 1].contains(&format!("{head} | {}", texts[id])), "{line}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_few_questions_get_all_they_find() {
+        let (store, _) = large_store();
+        for count in 1..=5 {
+            let answer = asked_many(&store, count, crate::caller::shown(&Value::Null));
+            assert_eq!(answer, asked_many(&store, count, usize::MAX));
+            assert!(!answer.contains("left out"));
+        }
+    }
+
+    #[test]
+    fn the_pages_of_a_list_are_shown_whole_and_leave_nothing_out() {
+        let (store, texts) = large_store();
+        for most in [39_000, 10_000] {
+            let (mut offset, mut seen) = (0, Vec::new());
+            while offset < texts.len() {
+                let (page, total) = store.list(None, None, None, offset, 100).unwrap();
+                let answer = listed(&[], page, offset, total, most);
+                assert!(fence(&answer).len() <= most);
+                let ids: Vec<String> = answer.lines().filter_map(|l| l.split_once(" | ")).map(|(head, _)| head[..36].to_string()).collect();
+                assert!(answer.starts_with(&format!("1503 memories, here {} from offset {offset}\n", ids.len())), "{answer}");
+                offset += ids.len();
+                assert!(offset == total || answer.ends_with(&format!("\n{} more: offset {offset}", total - offset)), "{answer}");
+                seen.extend(ids);
+            }
+            assert!(seen.iter().collect::<std::collections::HashSet<_>>().len() == 1503 && seen.len() == 1503);
+        }
+        let (page, total) = store.list(None, None, None, 0, 5).unwrap();
+        assert!(listed(&[], page, 0, total, 10).starts_with("1503 memories, here 1 from offset 0\n"), "a page is never empty");
+    }
+
+    #[test]
+    fn a_question_is_named_also_when_nothing_of_it_fits() {
+        let (store, [rule, ..]) = store();
+        let questions = ["one".to_string(), "two".to_string()];
+        let answer = recalled(&store, &questions, Some(&[along(1), along(2)]), None, 1, 10).unwrap();
+        let more = "1 more left out: ask it alone";
+        assert_eq!(answer, format!("## 1. one\n{more}\n## 2. two\n{more}"));
+        let whole = recalled(&store, &questions[..1], Some(&[along(1)]), None, 1, usize::MAX).unwrap();
+        let limit = fence(&whole).len();
+        assert!(recalled(&store, &questions[..1], Some(&[along(1)]), None, 1, limit).unwrap().contains(&rule));
+        assert_eq!(recalled(&store, &questions[..1], Some(&[along(1)]), None, 1, limit - 1).unwrap(), "## 1. one\n1 more left out");
     }
 
     #[test]
     fn all_projects_are_searched_and_each_answer_says_where_it_holds() {
         let (store, [rule, alpha, beta]) = store();
         assert_eq!(asked(&store, 3, None, 1).unwrap(), format!("## 1. which lamp?\n{beta} 1.00 beta | The lamp is blue."));
-        let words = recalled(&store, &["lamp is".into()], None, None, 10).unwrap();
+        let words = recalled(&store, &["lamp is".into()], None, None, 10, usize::MAX).unwrap();
         for found in [format!("{rule} global | "), format!("{alpha} alpha | "), format!("{beta} beta | ")] {
             assert!(words.contains(&found), "{found} is not in {words}");
         }

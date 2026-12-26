@@ -1,5 +1,6 @@
 //! Which agent calls: the main one of a conversation, or one that it started. The program an agent runs in says it by
 //! itself, each make in its own way; Claude Code only numbers its calls, and a hook tells who makes them.
+//! And how long an answer may be, so that the program shows the agent all of it.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -9,6 +10,19 @@ use tokio::sync::{mpsc, oneshot};
 
 /// How long a note is kept. The call follows it at once, or when the user has allowed it, and may be sent once more.
 const KEPT: Duration = Duration::from_secs(60 * 60);
+
+/// The most bytes of an answer that every program but Antigravity shows whole. The least is what Codex shows: 10,000 tokens, which it
+/// counts as 4 bytes each (`truncation_policy` in its list of models, `approx_token_count` in its source, 0.179.0), and a few words
+/// of its own stand before the answer. Claude Code shows 50,000 characters (its documentation, "MCP output limits"; tried with 2.1.358).
+const SHOWN: usize = 39_000;
+
+/// Antigravity shows 10,240 bytes (its documentation, "MCP" of the SDK; tried with 1.6.2) and puts a longer answer into a file.
+const SHOWN_BY_ANTIGRAVITY: usize = 10_000;
+
+/// The most bytes an answer may have for the program that sends this `_meta` with its call.
+pub fn shown(meta: &Value) -> usize {
+    if meta["antigravity.google/conversation_id"].is_string() { SHOWN_BY_ANTIGRAVITY } else { SHOWN }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Agent {
@@ -145,6 +159,14 @@ mod tests {
             (Value::Null, Agent::Main),
         ] {
             assert_eq!(notes.agent(&meta).await, agent, "{meta}");
+        }
+    }
+
+    #[test]
+    fn an_answer_is_as_long_as_the_program_shows() {
+        assert!(shown(&json!({"antigravity.google/conversation_id": "1"})) < 10_240);
+        for meta in [json!({"claudecode/toolUseId": "a"}), json!({"x-codex-turn-metadata": {"thread_id": "1"}}), Value::Null] {
+            assert!((30_000..40_000).contains(&shown(&meta)), "{meta}");
         }
     }
 

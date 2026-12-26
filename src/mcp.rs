@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::caller::Notes;
+use crate::caller::{self, Notes};
 use crate::tools::{READING, Tools, descriptions};
 
 pub const PROTOCOL: &str = "2025-06-18";
@@ -69,7 +69,10 @@ async fn call(tools: &Tools, mut params: Value, caller: &Caller<'_>) -> Result<V
     let started = std::time::Instant::now();
     let result = match refused {
         Some(why) => Err(why),
-        None => tools.call(&name, arguments, caller.project).await.ok_or_else(|| format!("unknown tool: {name}"))?,
+        None => tools
+            .call(&name, arguments, caller.project, caller::shown(&params["_meta"]))
+            .await
+            .ok_or_else(|| format!("unknown tool: {name}"))?,
     };
     let failed = result.is_err();
     eprintln!("{name} {} ms{}", started.elapsed().as_millis(), if failed { " refused or failed" } else { "" });
