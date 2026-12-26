@@ -4,7 +4,7 @@
 #   source  the commit, fetched from UTEKE_REPO
 #   test    its tests (build.sh runs this stage first; a failure stops the build)
 #   build   the program
-#   final   the program, the ONNX Runtime library and the embedding model, each download pinned by its SHA-256
+#   final   the program, the two libraries that run models and the two models, each download pinned by its SHA-256
 
 FROM rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS source
 ARG UTEKE_REPO=https://github.com/debuggin/tabula.git
@@ -30,8 +30,23 @@ ADD --checksum=sha256:3a211fbea252c1e66290658f1b735b772056149f28321e71c308942cdb
     https://github.com/microsoft/onnxruntime/releases/download/v1.24.4/onnxruntime-linux-x64-1.24.4.tgz /tmp/runtime.tgz
 RUN tar -xzf /tmp/runtime.tgz -C /tmp && cp /tmp/onnxruntime-linux-x64-1.24.4/lib/libonnxruntime.so.1.24.4 /libonnxruntime.so
 
+# The program that runs the decision model, with the libraries it loads. It picks the one made for the processor it runs on.
+FROM rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS llama
+ADD --checksum=sha256:c88b424a2f51751706c078811b5927c11c2d7d22b720678470d06caf86cad8ac \
+    https://github.com/ggml-org/llama.cpp/releases/download/b13721/llama-b13721-bin-ubuntu-x64.tar.gz /tmp/llama.tgz
+RUN tar -xzf /tmp/llama.tgz -C /tmp && mkdir /llama && cd /tmp/llama-b13721 \
+ && cp -P LICENSE llama-server libllama-server-impl.so libllama.so* libllama-common.so* libmtmd.so* libggml*.so* /llama/
+
+FROM python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS decision
+RUN pip install --no-cache-dir gguf==0.19.0 numpy==2.5.5
+ADD --checksum=sha256:d006bb664c707d8a1093708941523edfb1ae96e82b858dca798567042dbf55f4 \
+    https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q4/resolve/017e641316c3999ecac2ffcd88f678a0280994ce/SenseNova-Decision-4B-Q4_K_M.gguf /published.gguf
+COPY --from=source /src/deploy/decision_model.py /
+RUN python /decision_model.py /published.gguf /decision.gguf && chmod 0444 /decision.gguf \
+ && echo "156ef1446740db9da99389489adad28737d6172174086625533831ae2c5ebbf0  /decision.gguf" | sha256sum -c
+
 FROM debian:trixie-slim
-RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libssl3t64 libstdc++6 && rm -rf /var/lib/apt/lists/* \
  && install -d -o 1000 -g 1000 /data && install -d /model
 ADD --chmod=0444 --checksum=sha256:ad1dfee81a70f7944b9b9d1cc6e48075b832881cf33fab2f2b248be78f3f0043 \
     https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/onnx/model_q4.onnx /model/
@@ -39,10 +54,13 @@ ADD --chmod=0444 --checksum=sha256:599962c3143b040de2dd05e5975be3e9091dd067cacc6
     https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/onnx/model_q4.onnx_data /model/
 ADD --chmod=0444 --checksum=sha256:4dda02faaf32bc91031dc8c88457ac272b00c1016cc679757d1c441b248b9c47 \
     https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main/tokenizer.json /model/
+COPY --from=decision /decision.gguf /model/
+COPY --from=llama /llama /usr/local/lib/llama
 COPY --from=runtime /libonnxruntime.so /usr/local/lib/
 COPY --from=build /usr/local/bin/uteke-serve /usr/local/bin/
 ARG UTEKE_COMMIT
 LABEL org.opencontainers.image.revision="${UTEKE_COMMIT}"
-ENV UTEKE_STORE=/data/uteke.db UTEKE_MODEL=/model UTEKE_ONNX_RUNTIME=/usr/local/lib/libonnxruntime.so UTEKE_LISTEN=0.0.0.0:8767
+ENV UTEKE_STORE=/data/uteke.db UTEKE_MODEL=/model UTEKE_ONNX_RUNTIME=/usr/local/lib/libonnxruntime.so \
+    UTEKE_DECISION_MODEL=/model/decision.gguf UTEKE_LLAMA_SERVER=/usr/local/lib/llama/llama-server UTEKE_LISTEN=0.0.0.0:8767
 USER 1000:1000
 ENTRYPOINT ["/usr/local/bin/uteke-serve"]

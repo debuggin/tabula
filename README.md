@@ -1,8 +1,8 @@
 # Uteke
 
 A memory for AI agents: what was decided, ruled and learned, found again by its meaning. It is an
-[MCP](https://modelcontextprotocol.io) server over HTTP and nothing else. One program, one SQLite file, one embedding
-model that runs on the processor; no text leaves the machine.
+[MCP](https://modelcontextprotocol.io) server over HTTP and nothing else. One program, one SQLite file, and two models
+that run on the processor, one to find memories and one to check new ones; no text leaves the machine.
 
 ## The tools
 
@@ -18,6 +18,11 @@ model that runs on the processor; no text leaves the machine.
 
 Nothing changes a memory but these calls. A memory that is replaced or forgotten is no longer found; `read` still shows it
 and says when, why and by what it was replaced.
+
+A text is refused, with the reason, when it has more than 720 characters or holds more than one thing. The second is judged by
+a model, [SenseNova Decision 4B](https://huggingface.co/sensenova/SenseNova-Decision-4B), which would rather let one pass: of 50
+such texts it found 22, and it refused none of 50 good ones. It takes 3 GB and runs only while memories are saved; looking
+something up never waits for it. Without it nothing is saved.
 
 A memory belongs to one project or is global, never both. `recall` searches all projects, and each answer names its place;
 where a global memory and a project's own differ, the project's holds there.
@@ -65,6 +70,7 @@ The matcher has the name the server has in the settings. Codex shows an agent th
 | `src/tools.rs` | The seven tools: their texts and their answers |
 | `src/store.rs` | The SQLite file: memories, links, history, both searches |
 | `src/embed.rs` | The embedding model |
+| `src/broad.rs` | The model that says whether a text holds more than one thing, and the program that runs it |
 | `deploy/` | Building, running, backing up: see [deploy/README.md](deploy/README.md) |
 
 Everything waits as a coroutine and nothing is locked: one task owns the model and one owns the store, and the others send them

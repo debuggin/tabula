@@ -11,7 +11,8 @@
 ## Building
 
 The Dockerfile reaches the Docker daemon on stdin with no build context, so the commit must be pushed first. The image holds
-the program, the ONNX Runtime library and the embedding model; each download is pinned by its SHA-256. One commit gives one
+the program, ONNX Runtime with the embedding model, and llama-server with the decision model; each download is pinned by its
+SHA-256. One commit gives one
 tag, and `build.sh` refuses a tag that exists, so a tag always names one image. The full commit is in the label
 `org.opencontainers.image.revision`.
 
@@ -28,6 +29,8 @@ folder: scripts go into containers on stdin, and files come out as tar streams.
 `UTEKE_CREDENTIALS=<folder> sh run_live.sh uteke:<tag>` starts the server on 127.0.0.1:8769. The folder holds
 `live-token-rw.txt` and `live-token-ro.txt`, the tokens for every tool and for those that only read; keep it outside any
 repository. The script refuses when a container named `memstore-uteke-live` exists.
+
+The server needs about 3 GB more while memories are saved, and gives them back two minutes after the last one.
 
 The settings are the environment variables named at the top of `src/main.rs`. The image sets all but the tokens.
 

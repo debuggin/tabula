@@ -6,8 +6,11 @@
 //! - `UTEKE_MODEL`: the folder with the embedding model
 //! - `UTEKE_LISTEN`: address and port
 //! - `UTEKE_ONNX_RUNTIME`: the ONNX Runtime library
+//! - `UTEKE_DECISION_MODEL`: the file of the model that says whether a text holds more than one thing
+//! - `UTEKE_LLAMA_SERVER`: the program that runs it
 //! - `UTEKE_AUTH_TOKEN`, `UTEKE_READ_ONLY_TOKEN`: the bearer tokens for every tool, and for those that only read
 
+mod broad;
 mod caller;
 mod embed;
 mod mcp;
@@ -51,11 +54,13 @@ async fn run() -> Result<(), String> {
     let (full, read_only) = (digest(&setting("UTEKE_AUTH_TOKEN")?), digest(&setting("UTEKE_READ_ONLY_TOKEN")?));
     let mut store = store::Store::open(&PathBuf::from(setting("UTEKE_STORE")?))?;
     let embedder = embed::Embedder::load(&PathBuf::from(setting("UTEKE_MODEL")?), &PathBuf::from(setting("UTEKE_ONNX_RUNTIME")?))?;
+    let broad = broad::Broad::new(setting("UTEKE_LLAMA_SERVER")?.into(), setting("UTEKE_DECISION_MODEL")?.into())?;
     let renewed = store.renew_vectors(&embedder).await?;
     if renewed > 0 {
         eprintln!("made {renewed} vectors anew");
     }
-    let app = App { tools: tools::Tools { store: store::Owner::new(store), embedder }, notes: caller::Notes::new(), full, read_only };
+    let app =
+        App { tools: tools::Tools { store: store::Owner::new(store), embedder, broad }, notes: caller::Notes::new(), full, read_only };
     // A note has the arguments of the call in it, and more.
     let told = post(told).layer(DefaultBodyLimit::max(2 * LONGEST));
     let routes = Router::new()

@@ -4,9 +4,13 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
+use crate::broad::{self, Broad};
 use crate::embed::Embedder;
 use crate::mcp::fence;
 use crate::store::{Change, Hit, Memory, New, Owner, Place, Store, first_line};
+
+/// The most characters a memory holds.
+const MOST: usize = 720;
 
 /// From this likeness on a memory is named to the one who saves another: three in four of the memories that were later
 /// made into one were at least this alike.
@@ -21,6 +25,7 @@ const SAFE_TO_REPEAT: &str = "link";
 pub struct Tools {
     pub store: Owner,
     pub embedder: Embedder,
+    pub broad: Broad,
 }
 
 /// What the tools say about themselves (MCP `tools/list`). Claude Code and Antigravity show an agent only their names at first,
@@ -239,6 +244,26 @@ impl Tools {
             .await
     }
 
+    /// Refuses a text that makes no good memory, and says everything that is wrong with it.
+    async fn check(&self, text: &str) -> Result<(), String> {
+        let length = text.chars().count();
+        // A text that is short enough can always be asked about.
+        let several =
+            text.len() <= broad::LONGEST && self.broad.holds_several(text).await.map_err(|e| format!("Nothing was saved: {e}"))?;
+        let mut wrong = Vec::new();
+        if length > MOST {
+            wrong.push(format!("It has {length} characters, and a memory holds at most {MOST}."));
+        }
+        if several {
+            wrong.push("It holds more than one thing. Save each thing by itself, so that it is understood without the others.".into());
+        } else if length > MOST {
+            wrong.push(
+                "Say it in fewer words, or save it as several memories that are each understood alone; leave out no condition.".into(),
+            );
+        }
+        if wrong.is_empty() { Ok(()) } else { Err(format!("Nothing was saved. {}", wrong.join(" "))) }
+    }
+
     async fn remember(&self, mut given: Arguments, own_project: Option<String>) -> Result<String, String> {
         let text = given.needed("text")?;
         let replaces = given.texts("replaces")?;
@@ -248,6 +273,7 @@ impl Tools {
         if reason.is_some() && replaces.is_empty() {
             return Err("reason says why memories are replaced: name them in replaces".into());
         }
+        self.check(&text).await?;
         let embedding = self.embedder.memories(&[&text]).await?.remove(0);
         self.store
             .with(move |store| {
@@ -297,6 +323,7 @@ impl Tools {
         given.done()?;
         let text = match text {
             Some(text) => {
+                self.check(&text).await?;
                 let vector = self.embedder.memories(&[&text]).await?.remove(0);
                 Some((text, vector))
             }
