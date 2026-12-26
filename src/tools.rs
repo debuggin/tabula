@@ -52,7 +52,7 @@ pub fn descriptions() -> Vec<Value> {
     vec![
         tool(
             "recall",
-            "Looks up what is known: decisions, rules, lessons and facts. Take it before you decide, change, delete, hand over or answer something: what you are about to do may have been settled already. Give one plain question for each thing you want to know, for example [\"may I use a lock here?\", \"who may push?\"]; each is searched alone, by meaning, and gets its own answers. A question about several things at once finds little. All projects are searched, and each memory says where it holds: in the project it names, or, marked global, in every one. Where a global one and a project's own differ, the project's holds there.",
+            "Looks up what is known: decisions, rules, lessons and facts. Take it before you decide, change, delete, hand over or answer something: what you are about to do may have been settled already. Give one plain question for each thing you want to know, for example [\"may I use a lock here?\", \"who may push?\"]; each is searched alone, by meaning, and gets its own answers. All projects are searched, and each memory says where it holds: in the project it names, or, marked global, in every one. Where a global one and a project's own differ, the project's holds there.",
             json!({
                 "questions": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "One subject in each"},
                 "exact": {"type": "boolean", "description": "Search for the words themselves instead of the meaning: a name, a number, a quote"},
