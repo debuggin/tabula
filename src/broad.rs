@@ -131,17 +131,19 @@ struct Running {
 impl Running {
     async fn start(program: &Path, model: &Path) -> Result<Self, String> {
         let threads = std::thread::available_parallelism().map_err(|e| format!("count the processors: {e}"))?.get().min(THREADS);
-        // It gives way to everything else that runs here.
-        let mut child = Command::new("nice")
-            .args(["-n", "19"])
-            .arg(program)
+        let mut child = Command::new(program)
             .arg("--model")
             .arg(model)
             .args(["--host", "127.0.0.1", "--port", "0", "--no-webui", "--parallel", "1", "--cache-ram", "0"])
             .args(["--embedding", "--pooling", "last", "--ctx-size", CONTEXT, "--batch-size", CONTEXT, "--ubatch-size", CONTEXT])
             // Read straight into its own memory: nothing of the file stays behind in the system's cache.
             .args(["--load-mode", "dio", "--no-repack", "--threads", &threads.to_string()])
-            .env_clear()
+            // It has no use for the tokens.
+            .env_remove("TABULA_AUTH_TOKEN")
+            .env_remove("TABULA_READ_ONLY_TOKEN")
+            // Its threads wait for each other many times in one answer. One that waits sleeps: if it kept its processor instead, the
+            // one it waits for would not get any while the machine is busy, and an answer took four times as long.
+            .env("OMP_WAIT_POLICY", "passive")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

@@ -31,7 +31,8 @@ folder: scripts go into containers on stdin, and files come out as tar streams.
 `live-token-rw.txt` and `live-token-ro.txt`, the tokens for every tool and for those that only read; keep it outside any
 repository. The script refuses when a container named `tabula` exists.
 
-The server needs about 3 GB more while memories are saved, and gives them back two minutes after the last one.
+The server needs about 3 GB more while memories are saved, and gives them back two minutes after the last one. Run it in
+its container only: there the model's program ends with the server even when the server is killed.
 
 The settings are the environment variables named at the top of `src/main.rs`. The image sets all but the tokens.
 

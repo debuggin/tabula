@@ -22,13 +22,13 @@ FROM source AS test
 RUN --mount=type=cache,id=tabula-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=tabula-target-test,target=/src/target,sharing=locked \
     cargo clean --locked -p tabula \
- && nice -n 10 cargo test --locked -j 4
+ && cargo test --locked
 
 FROM source AS build
 RUN --mount=type=cache,id=tabula-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=tabula-target-release,target=/src/target,sharing=locked \
     cargo clean --locked --release -p tabula \
- && nice -n 10 cargo build --locked --release -j 4 \
+ && cargo build --locked --release \
  && cp target/release/tabula /usr/local/bin/
 
 FROM rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS runtime

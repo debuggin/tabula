@@ -1,7 +1,7 @@
 //! Turns a text into the vector it is found by: EmbeddingGemma, 4-bit, 768 numbers, on the processor.
 //!
 //! One task owns the model. Texts wait in its queue; several runs of the model go on side by side, each with some of the texts
-//! that wait, so that many questions at once don't stand in one line.
+//! that wait, so that many questions at once don't stand in one line. There is one session for each processor.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -23,9 +23,6 @@ const MEMORY: &str = "title: none | text: ";
 /// The way vectors are made: this model, these words. Whoever changes it raises the number, and the store makes its vectors anew.
 pub const WAY: i64 = 1;
 
-/// So many runs go on side by side, each on a session of its own and on one thread.
-const RUNS: usize = 8;
-
 /// The most tokens in a run of several texts, each counted as long as the longest: two or three questions. A longer text runs alone.
 const RUN_TOKENS: usize = 64;
 
@@ -43,7 +40,7 @@ pub struct Embedder {
 
 impl Embedder {
     /// Loads the model from `folder` with the ONNX Runtime library at `runtime`.
-    pub fn load(folder: &Path, runtime: &Path) -> Result<Self, String> {
+    pub async fn load(folder: &Path, runtime: &Path) -> Result<Self, String> {
         let model = folder.join("model_q4.onnx");
         let words = folder.join("tokenizer.json");
         for file in [runtime, &model, &words] {
@@ -53,16 +50,12 @@ impl Embedder {
             .map_err(|e| format!("load {}: {e}", runtime.display()))?
             .build()
             .map_err(|e| format!("start {}: {e}", runtime.display()))?;
-        let session = || {
-            Session::builder(&environment)
-                .map_err(|e| format!("start the model: {e}"))?
-                // A run stays on the thread it begins on: more threads would spend most of their time waking each other.
-                .with_intra_threads(1)
-                .map_err(|e| format!("start the model: {e}"))?
-                .commit_from_file(&model)
-                .map_err(|e| format!("load {}: {e}", model.display()))
-        };
-        let sessions = (0..RUNS).map(|_| session()).collect::<Result<Vec<_>, _>>()?;
+        let mut loading = JoinSet::new();
+        for _ in 0..std::thread::available_parallelism().map_err(|e| format!("count the processors: {e}"))?.get() {
+            let (environment, model) = (environment.clone(), model.clone());
+            loading.spawn_blocking(move || session(&environment, &model));
+        }
+        let sessions = loading.join_all().await.into_iter().collect::<Result<Vec<_>, _>>()?;
         let tokenizer = Tokenizer::from_file(&words).map_err(|e| format!("load {}: {e}", words.display()))?;
         let (queue, waiting) = mpsc::unbounded_channel();
         tokio::spawn(serve(environment, sessions, waiting));
@@ -95,6 +88,16 @@ impl Embedder {
         }
         Ok(vectors)
     }
+}
+
+fn session(environment: &Environment, model: &Path) -> Result<Session, String> {
+    Session::builder(environment)
+        .map_err(|e| format!("start the model: {e}"))?
+        // A run stays on the thread it begins on: more threads would spend most of their time waking each other.
+        .with_intra_threads(1)
+        .map_err(|e| format!("start the model: {e}"))?
+        .commit_from_file(model)
+        .map_err(|e| format!("load {}: {e}", model.display()))
 }
 
 /// A session lives in its environment.

@@ -54,7 +54,7 @@ async fn run() -> Result<(), String> {
     let listen = setting("TABULA_LISTEN")?;
     let (full, read_only) = (digest(&setting("TABULA_AUTH_TOKEN")?), digest(&setting("TABULA_READ_ONLY_TOKEN")?));
     let mut store = store::Store::open(&PathBuf::from(setting("TABULA_STORE")?))?;
-    let embedder = embed::Embedder::load(&PathBuf::from(setting("TABULA_MODEL")?), &PathBuf::from(setting("TABULA_ONNX_RUNTIME")?))?;
+    let embedder = embed::Embedder::load(&PathBuf::from(setting("TABULA_MODEL")?), &PathBuf::from(setting("TABULA_ONNX_RUNTIME")?)).await?;
     let broad = broad::Broad::new(setting("TABULA_LLAMA_SERVER")?.into(), setting("TABULA_DECISION_MODEL")?.into())?;
     let renewed = store.renew_vectors(&embedder).await?;
     if renewed > 0 {
