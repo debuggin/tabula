@@ -71,7 +71,7 @@ fn call(tools: &Tools, mut params: Value, caller: &Caller) -> Result<Value, Stri
 }
 
 /// Puts stored text between the fence's marks; a mark inside the text, in any case, is broken.
-fn fence(text: &str) -> String {
+pub fn fence(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let mut body = String::with_capacity(text.len());
     let mut from = 0;

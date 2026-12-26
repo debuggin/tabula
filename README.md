@@ -10,16 +10,17 @@ model that runs on the processor; no text leaves the machine.
 |---|---|
 | `recall` | Takes a list of questions, searches each alone, by meaning or for the exact words |
 | `read` | One memory with its links and its history |
-| `remember` | Saves a memory, also in the place of others, which it names |
-| `change` | Changes a memory; it keeps its id, the old text goes to its history |
+| `remember` | Saves a memory, also in the place of others, which it names; the answer names those that are very near it |
+| `change` | Changes a memory; it keeps its id, the old text goes to its history. It can take the place of others too |
 | `forget` | Takes a memory out of what is found, with a reason |
-| `link` | Says how two memories belong together |
+| `link` | Ties two memories that belong together |
 | `list` | Goes through all of them, page by page |
 
 Nothing changes a memory but these calls. A memory that is replaced or forgotten is no longer found; `read` still shows it
 and says when, why and by what it was replaced.
 
-A memory belongs to one project. An agent's settings name its own, so that no call has to:
+A memory belongs to one project or is global, never both. An agent finds the memories of its project and the global ones;
+where they differ, the project's hold. Its settings name its project, so that no call has to:
 
 ```json
 {

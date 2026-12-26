@@ -5,10 +5,12 @@ use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 
 use crate::embed::Embedder;
-use crate::store::{Change, Hit, Memory, New, Store, first_line};
+use crate::mcp::fence;
+use crate::store::{Change, Hit, Memory, New, Place, Store, first_line};
 
-/// The kinds of link an agent can make.
-const KINDS: [&str; 7] = ["refines", "corrects", "depends-on", "implements", "part-of", "generalises", "related"];
+/// From this likeness on a memory is named to the one who saves another: three in four of the memories that were later
+/// made into one were at least this alike.
+const VERY_NEAR: f32 = 0.70;
 
 /// The tools that change nothing: all that a read-only token may use.
 pub const READING: [&str; 3] = ["recall", "read", "list"];
@@ -23,6 +25,8 @@ pub fn descriptions() -> Vec<Value> {
     let id = json!({"type": "string", "description": "The memory's id, or as much of its beginning as names one memory"});
     let project = |what: &str| json!({"type": "string", "description": what});
     let pinned = json!({"type": "boolean", "description": "Marks a memory that matters all the time; list can show only these"});
+    let global = |what: &str| json!({"type": "boolean", "description": what});
+    let replaces = json!({"type": "array", "items": {"type": "string"}, "description": "The ids of the memories it takes the place of"});
     let source = json!({"type": "string", "description": "Where it comes from: who said it, when, in which session or file"});
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
         json!({
@@ -35,11 +39,11 @@ pub fn descriptions() -> Vec<Value> {
     vec![
         tool(
             "recall",
-            "Looks up what is known: decisions, rules, lessons and facts. Give one plain question for each thing you want to know, for example [\"may I use a lock here?\", \"who may push?\"]; each is searched alone, by meaning, and gets its own answers. A question about several things at once finds little.",
+            "Looks up what is known: decisions, rules, lessons and facts. Give one plain question for each thing you want to know, for example [\"may I use a lock here?\", \"who may push?\"]; each is searched alone, by meaning, and gets its own answers. A question about several things at once finds little. You get your project's memories and the global ones, which hold in every project and are marked global; where the two differ, your project's holds.",
             json!({
                 "questions": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "One subject in each"},
                 "exact": {"type": "boolean", "description": "Search for the words themselves instead of the meaning: a name, a number, a quote"},
-                "project": project("Search in this project; without it in your own, or in all when your settings name none"),
+                "project": project("Look from this project; without it from your own, or in all when your settings name none"),
                 "limit": {"type": "integer", "minimum": 1, "description": "The most answers for each question (10)"},
             }),
             &["questions"],
@@ -55,25 +59,28 @@ pub fn descriptions() -> Vec<Value> {
         ),
         tool(
             "remember",
-            "Saves a memory: one thing in one memory, its first line saying it plainly. When it takes the place of memories there are, name them in replaces: they are no longer found, stay in the history, and their project, pin and links pass to the new one.",
+            "Saves a memory: one thing in one memory, its first line saying it plainly. When it takes the place of memories there are, name them in replaces: they are no longer found, stay in the history, and their place, pin and links pass to the new one. The answer names memories that are very near it.",
             json!({
                 "text": {"type": "string"},
-                "replaces": {"type": "array", "items": {"type": "string"}, "description": "The ids of the memories it takes the place of"},
+                "replaces": replaces,
                 "reason": {"type": "string", "description": "Why it replaces them"},
                 "source": source,
-                "project": project("The project it belongs to; without it your own"),
+                "global": global("true: it holds in every project, not only in yours"),
+                "project": project("Another project it belongs to; without it your own"),
                 "pinned": pinned,
             }),
             &["text"],
         ),
         tool(
             "change",
-            "Changes a memory, which keeps its id. The old text goes to its history. Give only what changes.",
+            "Changes a memory, which keeps its id. The old text goes to its history. Give only what changes. To make several memories into one, change one of them and name the others in replaces.",
             json!({
                 "id": id,
                 "text": {"type": "string", "description": "The whole new text"},
+                "replaces": replaces,
                 "reason": {"type": "string", "description": "Why it changes"},
                 "source": source,
+                "global": global("true: it now holds in every project; false: only in one, yours unless project names another"),
                 "project": project("Move it to this project"),
                 "pinned": pinned,
             }),
@@ -87,15 +94,16 @@ pub fn descriptions() -> Vec<Value> {
         ),
         tool(
             "link",
-            "Says how two memories belong together. It reads as a sentence: from refines to.",
-            json!({"from": id, "kind": {"type": "string", "enum": KINDS}, "to": id}),
-            &["from", "kind", "to"],
+            "Ties two memories that belong together; read shows each with the other. Tie a project's exception to the global memory it departs from: recall then shows it there.",
+            json!({"id": id, "to": id}),
+            &["id", "to"],
         ),
         tool(
             "list",
             "Goes through all memories page by page, the newest first, for a sweep over everything. To find something, use recall.",
             json!({
-                "project": project("Only this project; without it your own, or all when your settings name none"),
+                "project": project("What is seen from this project; without it from your own, or all when your settings name none"),
+                "global": global("true: only the global ones; false: only the others"),
                 "pinned": {"type": "boolean", "description": "Only the pinned ones, or only the others"},
                 "offset": {"type": "integer", "minimum": 0, "description": "How many to pass over (0)"},
                 "limit": {"type": "integer", "minimum": 1, "description": "How many to show (100)"},
@@ -167,7 +175,7 @@ impl Tools {
             "recall" => self.recall(given, own_project),
             "read" => self.read(given),
             "remember" => self.remember(given, own_project),
-            "change" => self.change(given),
+            "change" => self.change(given, own_project),
             "forget" => self.forget(given),
             "link" => self.link(given),
             "list" => self.list(given, own_project),
@@ -175,14 +183,28 @@ impl Tools {
         })
     }
 
-    /// The project to look in. One that no memory is in is refused, so that a slip does not look like an empty answer.
-    fn known_project(&self, given: Option<String>, own: Option<&str>) -> Result<Option<String>, String> {
-        let Some(project) = given.or_else(|| own.map(str::to_string)) else { return Ok(None) };
+    /// The project to look from. One that no memory is in is refused when the call gives it; when the agent's settings name it,
+    /// it may be new and the answer says so. Either way a slip does not look like an empty answer.
+    fn view(&self, given: Option<String>, own: Option<&str>, answer: &mut Vec<String>) -> Result<Option<String>, String> {
         let known = self.store.projects()?;
-        if known.contains(&project) {
-            return Ok(Some(project));
+        match given.as_deref().or(own) {
+            Some(project) if !known.iter().any(|k| k == project) => {
+                let said = format!("no memory is in the project {project}; there are: {}", known.join(", "));
+                if given.is_some() {
+                    return Err(said);
+                }
+                answer.push(format!("{said}. Your settings name it; only global memories can be found."));
+                Ok(Some(project.to_string()))
+            }
+            project => Ok(project.map(str::to_string)),
         }
-        Err(format!("no memory is in a project {project}; there are: {}", known.join(", ")))
+    }
+
+    fn replaced(&self, starts: &[String]) -> Result<Vec<String>, String> {
+        let mut ids = starts.iter().map(|id| self.store.find(id)).collect::<Result<Vec<_>, _>>()?;
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
     }
 
     fn recall(&self, mut given: Arguments, own: Option<&str>) -> Result<String, String> {
@@ -194,9 +216,9 @@ impl Tools {
         if questions.is_empty() {
             return Err("questions is missing: a list with one question for each thing you want to know".into());
         }
-        let project = self.known_project(project, own)?;
-        let mut told: HashMap<String, usize> = HashMap::new();
         let mut answer = Vec::new();
+        let project = self.view(project, own, &mut answer)?;
+        let mut told: HashMap<String, usize> = HashMap::new();
         for (n, question) in questions.iter().enumerate() {
             let hits = match exact {
                 true => self.store.by_words(question, project.as_deref(), limit)?,
@@ -211,11 +233,20 @@ impl Tools {
                 if let Some(score) = score {
                     head.push_str(&format!(" {score:.2}"));
                 }
-                if project.is_none() {
-                    head.push_str(&format!(" {}", memory.project.as_deref().unwrap_or("no project")));
+                if project.is_none() || memory.project.is_none() {
+                    head.push_str(&format!(" {}", place(&memory)));
                 }
-                let first = *told.entry(memory.id).or_insert(n);
-                answer.push(if first == n { format!("{head} | {}", memory.text) } else { format!("{head} | see question {}", first + 1) });
+                let first = *told.entry(memory.id.clone()).or_insert(n);
+                if first < n {
+                    answer.push(format!("{head} | see question {}", first + 1));
+                    continue;
+                }
+                answer.push(format!("{head} | {}", memory.text));
+                if let (None, Some(project)) = (&memory.project, &project) {
+                    for own in self.store.linked_in(project, &memory.id)? {
+                        answer.push(format!("  linked to it in {project}: {} | {}", own.id, first_line(&own.text)));
+                    }
+                }
             }
         }
         Ok(answer.join("\n"))
@@ -233,10 +264,7 @@ impl Tools {
         if !links.is_empty() {
             answer.push("\nLinks:".into());
         }
-        for link in links {
-            let other = format!("{} | {}", head(&link.other), first_line(&link.other.text));
-            answer.push(if link.outgoing { format!("this {} {other}", link.kind) } else { format!("{} this: {other}", link.kind) });
-        }
+        answer.extend(links.iter().map(|other| format!("{} | {}", head(other), first_line(&other.text))));
         if !events.is_empty() {
             answer.push("\nHistory:".into());
         }
@@ -258,59 +286,68 @@ impl Tools {
     fn remember(&self, mut given: Arguments, own_project: Option<&str>) -> Result<String, String> {
         let text = given.needed("text")?;
         let replaces = given.texts("replaces")?;
-        let (reason, source, project) = (given.text("reason")?, given.text("source")?, given.text("project")?);
-        let pinned = given.flag("pinned")?;
+        let (reason, source) = (given.text("reason")?, given.text("source")?);
+        let (global, project, pinned) = (given.flag("global")?, given.text("project")?, given.flag("pinned")?);
         given.done()?;
         if reason.is_some() && replaces.is_empty() {
             return Err("reason says why memories are replaced: name them in replaces".into());
         }
-        let mut replaces = replaces.iter().map(|id| self.store.find(id)).collect::<Result<Vec<_>, _>>()?;
-        replaces.sort();
-        replaces.dedup();
+        let place = given_place(global, project.as_deref(), own_project)?;
+        let replaces = self.replaced(&replaces)?;
         let known = self.store.projects()?;
+        let embedding = self.embedder.embed(&text)?;
         let stored = self.store.remember(&New {
             text: &text,
-            embedding: &self.embedder.embed(&text)?,
-            project: project.as_deref(),
+            embedding: &embedding,
+            place,
             own_project,
             pinned,
             source: source.as_deref(),
             replaces: &replaces,
             reason: reason.as_deref(),
         })?;
-        let mut answer = format!("saved {}", self.place(&stored, &known));
-        if !replaces.is_empty() {
-            answer.push_str(&format!(", in the place of {}", replaces.join(", ")));
+        let mut answer = format!("saved {}{}", at(&stored, &known), instead_of(&replaces));
+        let near: Vec<String> = self
+            .store
+            .by_meaning(&embedding, stored.project.as_deref().or(own_project), 4)?
+            .iter()
+            .filter(|hit| hit.memory.id != stored.id && hit.score.is_some_and(|score| score >= VERY_NEAR))
+            .take(3)
+            .map(|hit| format!("{} | {}", head(&hit.memory), first_line(&hit.memory.text)))
+            .collect();
+        if !near.is_empty() {
+            answer.push_str(&format!(
+                "\nVery near it are the memories below. If it takes the place of one, call change with id {} and that one in replaces.\n{}",
+                stored.id,
+                fence(&near.join("\n"))
+            ));
         }
         Ok(answer)
     }
 
-    fn change(&self, mut given: Arguments) -> Result<String, String> {
+    fn change(&self, mut given: Arguments, own_project: Option<&str>) -> Result<String, String> {
         let id = given.needed("id")?;
-        let (text, reason) = (given.text("text")?, given.text("reason")?);
-        let (source, project) = (given.text("source")?, given.text("project")?);
-        let pinned = given.flag("pinned")?;
+        let (text, reason, source) = (given.text("text")?, given.text("reason")?, given.text("source")?);
+        let replaces = given.texts("replaces")?;
+        let (global, project, pinned) = (given.flag("global")?, given.text("project")?, given.flag("pinned")?);
         given.done()?;
+        let place = given_place(global, project.as_deref(), own_project)?;
         let id = self.store.find(&id)?;
+        let replaces = self.replaced(&replaces)?;
         let embedding = text.as_deref().map(|t| self.embedder.embed(t)).transpose()?;
         let known = self.store.projects()?;
         let changed = self.store.change(
             &id,
             &Change {
                 text: text.as_deref().zip(embedding.as_deref()),
-                project: project.as_deref(),
+                place,
                 pinned,
                 source: source.as_deref(),
+                replaces: &replaces,
                 reason: reason.as_deref(),
             },
         )?;
-        Ok(format!("changed {}", self.place(&changed, &known)))
-    }
-
-    /// The memory's id and where it is. A project that is new is called so, since it may be a slip.
-    fn place(&self, memory: &Memory, known: &[String]) -> String {
-        let new = memory.project.as_ref().is_some_and(|p| !known.contains(p));
-        format!("{}{}", head(memory), if new { " (a new project)" } else { "" })
+        Ok(format!("changed {}{}", at(&changed, &known), instead_of(&replaces)))
     }
 
     fn forget(&self, mut given: Arguments) -> Result<String, String> {
@@ -322,24 +359,22 @@ impl Tools {
     }
 
     fn link(&self, mut given: Arguments) -> Result<String, String> {
-        let (from, kind, to) = (given.needed("from")?, given.needed("kind")?, given.needed("to")?);
+        let (id, to) = (given.needed("id")?, given.needed("to")?);
         given.done()?;
-        if !KINDS.contains(&kind.as_str()) {
-            return Err(format!("kind must be one of {}", KINDS.join(", ")));
-        }
-        let (from, to) = (self.store.find(&from)?, self.store.find(&to)?);
-        let new = self.store.link(&from, &to, &kind)?;
-        Ok(format!("{}{from} {kind} {to}", if new { "linked: " } else { "linked already: " }))
+        let (id, to) = (self.store.find(&id)?, self.store.find(&to)?);
+        let new = self.store.link(&id, &to)?;
+        Ok(format!("{} {id} and {to}", if new { "linked" } else { "linked already:" }))
     }
 
     fn list(&self, mut given: Arguments, own: Option<&str>) -> Result<String, String> {
-        let (project, pinned) = (given.text("project")?, given.flag("pinned")?);
+        let (project, global, pinned) = (given.text("project")?, given.flag("global")?, given.flag("pinned")?);
         let (offset, limit) = (given.number("offset", 0)?.unwrap_or(0), given.number("limit", 1)?.unwrap_or(100));
         given.done()?;
-        let project = self.known_project(project, own)?;
-        let (page, total) = self.store.list(project.as_deref(), pinned, offset, limit)?;
+        let mut answer = Vec::new();
+        let project = self.view(project, own, &mut answer)?;
+        let (page, total) = self.store.list(project.as_deref(), global, pinned, offset, limit)?;
         let end = offset + page.len();
-        let mut answer = vec![format!("{total} memories, here {} from offset {offset}", page.len())];
+        answer.push(format!("{total} memories, here {} from offset {offset}", page.len()));
         answer.extend(page.iter().map(|m| format!("{} | {}", head(m), m.text)));
         if end < total {
             answer.push(format!("{} more: offset {end}", total - end));
@@ -348,9 +383,24 @@ impl Tools {
     }
 }
 
-/// `<id> <project>`, and what else sets the memory apart.
+/// Where the call says that a memory belongs; none when it says nothing.
+fn given_place<'a>(global: Option<bool>, project: Option<&'a str>, own: Option<&'a str>) -> Result<Option<Place<'a>>, String> {
+    match (global, project) {
+        (Some(true), Some(_)) => Err("a memory is global or in one project, never both: give global: true or project".into()),
+        (Some(true), None) => Ok(Some(Place::Global)),
+        (_, Some(project)) => Ok(Some(Place::Project(project))),
+        (Some(false), None) => own.map(|own| Some(Place::Project(own))).ok_or("not global, but in which project? Give project".into()),
+        (None, None) => Ok(None),
+    }
+}
+
+fn place(memory: &Memory) -> &str {
+    memory.project.as_deref().unwrap_or("global")
+}
+
+/// `<id> <place>`, and what else sets the memory apart.
 fn head(memory: &Memory) -> String {
-    let mut head = format!("{} {}", memory.id, memory.project.as_deref().unwrap_or("no project"));
+    let mut head = format!("{} {}", memory.id, place(memory));
     if memory.pinned {
         head.push_str(" pinned");
     }
@@ -358,4 +408,14 @@ fn head(memory: &Memory) -> String {
         head.push_str(&format!(" gone since {at}"));
     }
     head
+}
+
+/// The memory's id and where it is. A project that is new is called so, since it may be a slip.
+fn at(memory: &Memory, known: &[String]) -> String {
+    let new = memory.project.as_ref().is_some_and(|p| !known.contains(p));
+    format!("{}{}", head(memory), if new { " (a new project)" } else { "" })
+}
+
+fn instead_of(replaced: &[String]) -> String {
+    if replaced.is_empty() { String::new() } else { format!(", in the place of {}", replaced.join(", ")) }
 }

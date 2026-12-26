@@ -21,13 +21,13 @@ CREATE TABLE IF NOT EXISTS memories (
     gone_at TEXT
 ) STRICT;
 CREATE TABLE IF NOT EXISTS links (
-    from_id TEXT NOT NULL REFERENCES memories(id),
-    to_id TEXT NOT NULL REFERENCES memories(id),
-    kind TEXT NOT NULL,
+    a_id TEXT NOT NULL REFERENCES memories(id),
+    b_id TEXT NOT NULL REFERENCES memories(id),
     created_at TEXT NOT NULL,
-    PRIMARY KEY (from_id, to_id, kind)
+    PRIMARY KEY (a_id, b_id),
+    CHECK (a_id < b_id)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS links_to ON links(to_id);
+CREATE INDEX IF NOT EXISTS links_b ON links(b_id);
 CREATE TABLE IF NOT EXISTS history (
     n INTEGER PRIMARY KEY,
     memory_id TEXT NOT NULL REFERENCES memories(id),
@@ -51,6 +51,7 @@ END;
 
 pub struct Memory {
     pub id: String,
+    /// None: it is global.
     pub project: Option<String>,
     pub text: String,
     pub pinned: bool,
@@ -65,11 +66,24 @@ pub struct Hit {
     pub score: Option<f32>,
 }
 
-pub struct Link {
-    /// True: from the memory that was asked for to `other`.
-    pub outgoing: bool,
-    pub kind: String,
-    pub other: Memory,
+/// Where a memory holds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Place<'a> {
+    Global,
+    Project(&'a str),
+}
+
+impl<'a> Place<'a> {
+    fn of(memory: &'a Memory) -> Self {
+        memory.project.as_deref().map_or(Self::Global, Self::Project)
+    }
+
+    fn project(self) -> Option<&'a str> {
+        match self {
+            Self::Global => None,
+            Self::Project(name) => Some(name),
+        }
+    }
 }
 
 pub struct Event {
@@ -84,8 +98,8 @@ pub struct Event {
 pub struct New<'a> {
     pub text: &'a str,
     pub embedding: &'a [f32],
-    pub project: Option<&'a str>,
-    /// The caller's own project, for a memory that says none and replaces none.
+    pub place: Option<Place<'a>>,
+    /// The caller's own project, for a memory that says no place and replaces none.
     pub own_project: Option<&'a str>,
     pub pinned: Option<bool>,
     pub source: Option<&'a str>,
@@ -96,9 +110,10 @@ pub struct New<'a> {
 pub struct Change<'a> {
     /// The new text with its vector.
     pub text: Option<(&'a str, &'a [f32])>,
-    pub project: Option<&'a str>,
+    pub place: Option<Place<'a>>,
     pub pinned: Option<bool>,
     pub source: Option<&'a str>,
+    pub replaces: &'a [String],
     pub reason: Option<&'a str>,
 }
 
@@ -107,6 +122,9 @@ pub struct Store {
 }
 
 const COLUMNS: &str = "m.id, m.project, m.text, m.pinned, m.source, m.created_at, m.gone_at";
+
+/// What an agent of the project ?1 sees: the project's memories and the global ones; without a project, all.
+const SEEN: &str = "m.gone_at IS NULL AND (?1 IS NULL OR m.project IS NULL OR m.project = ?1)";
 
 fn memory(row: &Row) -> rusqlite::Result<Memory> {
     Ok(Memory {
@@ -141,6 +159,17 @@ fn by_id(db: &Connection, id: &str) -> Result<Memory, String> {
     db.query_row(&format!("SELECT {COLUMNS} FROM memories m WHERE m.id = ?1"), [id], memory).map_err(failed)
 }
 
+/// The memories linked to this one, in the order they were linked.
+fn links(db: &Connection, id: &str) -> Result<Vec<Memory>, String> {
+    let mut query = db
+        .prepare_cached(&format!(
+            "SELECT {COLUMNS} FROM links l JOIN memories m ON m.id = iif(l.a_id = ?1, l.b_id, l.a_id)
+             WHERE l.a_id = ?1 OR l.b_id = ?1 ORDER BY l.created_at, m.id"
+        ))
+        .map_err(failed)?;
+    query.query_map([id], memory).and_then(Iterator::collect).map_err(failed)
+}
+
 /// The memory, refused when it is gone.
 fn living(db: &Connection, id: &str) -> Result<Memory, String> {
     let found = by_id(db, id)?;
@@ -164,6 +193,37 @@ fn record(db: &Connection, id: &str, event: &str, other: Option<&str>, reason: O
     )
     .map(drop)
     .map_err(failed)
+}
+
+/// The place that was given, or the one that all these memories have.
+fn common_place<'a>(given: Option<Place<'a>>, memories: impl Iterator<Item = &'a Memory>) -> Result<Option<Place<'a>>, String> {
+    if given.is_some() {
+        return Ok(given);
+    }
+    let theirs: HashSet<Place> = memories.map(Place::of).collect();
+    match theirs.len() {
+        0 | 1 => Ok(theirs.into_iter().next()),
+        _ => Err("these memories are not all in one place: say where the one that stays belongs, with project or with global: true".into()),
+    }
+}
+
+/// `id` takes the place of `old`: they are gone, and their links to living memories pass to it.
+fn take_place(db: &Connection, id: &str, old: &[Memory], reason: Option<&str>) -> Result<(), String> {
+    let at = now();
+    for memory in old {
+        db.execute("UPDATE memories SET gone_at = ?2 WHERE id = ?1", params![memory.id, at]).map_err(failed)?;
+        record(db, &memory.id, "replaced", Some(id), reason, None)?;
+    }
+    for memory in old {
+        db.execute(
+            "INSERT OR IGNORE INTO links (a_id, b_id, created_at)
+             SELECT min(m.id, ?2), max(m.id, ?2), ?3 FROM links l JOIN memories m ON m.id = iif(l.a_id = ?1, l.b_id, l.a_id)
+             WHERE (l.a_id = ?1 OR l.b_id = ?1) AND m.id <> ?2 AND m.gone_at IS NULL",
+            params![memory.id, id, at],
+        )
+        .map_err(failed)?;
+    }
+    Ok(())
 }
 
 impl Store {
@@ -223,12 +283,10 @@ impl Store {
         query.query_map([], |r| r.get(0)).and_then(Iterator::collect).map_err(failed)
     }
 
-    /// The memories most like the question, the best first.
+    /// The memories seen from `project` that are most like the question, the best first.
     pub fn by_meaning(&self, question: &[f32], project: Option<&str>, limit: usize) -> Result<Vec<Hit>, String> {
         let db = self.db();
-        let mut query = db
-            .prepare_cached("SELECT id, embedding FROM memories WHERE gone_at IS NULL AND (?1 IS NULL OR project = ?1)")
-            .map_err(failed)?;
+        let mut query = db.prepare_cached(&format!("SELECT m.id, m.embedding FROM memories m WHERE {SEEN}")).map_err(failed)?;
         let mut scores: Vec<(f32, String)> = query
             .query_map([project], |r| Ok((likeness(question, r.get_ref(1)?.as_blob()?), r.get(0)?)))
             .and_then(Iterator::collect)
@@ -246,13 +304,13 @@ impl Store {
         let mut query = db
             .prepare_cached(&format!(
                 "SELECT {COLUMNS} FROM memories_fts f JOIN memories m ON m.n = f.rowid
-                 WHERE memories_fts MATCH ?1 AND m.gone_at IS NULL AND (?2 IS NULL OR m.project = ?2)
+                 WHERE {SEEN} AND memories_fts MATCH ?2
                  ORDER BY f.rank LIMIT ?3"
             ))
             .map_err(failed)?;
         for sought in [quoted(words), any] {
             let found: Vec<Hit> = query
-                .query_map(params![sought, project, limit as i64], |r| Ok(Hit { memory: memory(r)?, score: None }))
+                .query_map(params![project, sought, limit as i64], |r| Ok(Hit { memory: memory(r)?, score: None }))
                 .and_then(Iterator::collect)
                 .map_err(failed)?;
             if !found.is_empty() {
@@ -262,21 +320,16 @@ impl Store {
         Ok(Vec::new())
     }
 
-    /// A memory with its links and everything that happened to it, the oldest first.
-    pub fn read(&self, id: &str) -> Result<(Memory, Vec<Link>, Vec<Event>), String> {
+    /// The living memories of `project` that are linked to this one.
+    pub fn linked_in(&self, project: &str, id: &str) -> Result<Vec<Memory>, String> {
+        Ok(links(&self.db(), id)?.into_iter().filter(|m| m.gone_at.is_none() && m.project.as_deref() == Some(project)).collect())
+    }
+
+    /// A memory, those it is linked to, and everything that happened to it, the oldest first.
+    pub fn read(&self, id: &str) -> Result<(Memory, Vec<Memory>, Vec<Event>), String> {
         let db = self.db();
         let found = by_id(&db, id)?;
-        let mut query = db
-            .prepare_cached(&format!(
-                "SELECT {COLUMNS}, l.kind, l.from_id = ?1 FROM links l
-                 JOIN memories m ON m.id = CASE l.from_id WHEN ?1 THEN l.to_id ELSE l.from_id END
-                 WHERE l.from_id = ?1 OR l.to_id = ?1 ORDER BY l.created_at"
-            ))
-            .map_err(failed)?;
-        let links = query
-            .query_map([id], |r| Ok(Link { other: memory(r)?, kind: r.get(7)?, outgoing: r.get(8)? }))
-            .and_then(Iterator::collect)
-            .map_err(failed)?;
+        let links = links(&db, id)?;
         let mut query = db
             .prepare_cached(
                 "SELECT memory_id, at, event, other_id, reason, old_text FROM history WHERE memory_id = ?1 OR other_id = ?1 ORDER BY at, n",
@@ -298,76 +351,61 @@ impl Store {
         Ok((found, links, events))
     }
 
-    /// One page of the living memories, the newest first, and how many there are in all.
-    pub fn list(&self, project: Option<&str>, pinned: Option<bool>, offset: usize, limit: usize) -> Result<(Vec<Memory>, usize), String> {
-        const WHICH: &str = "m.gone_at IS NULL AND (?1 IS NULL OR m.project = ?1) AND (?2 IS NULL OR m.pinned = ?2)";
+    /// One page of the memories seen from `project`, the newest first, and how many there are in all.
+    pub fn list(
+        &self,
+        project: Option<&str>,
+        global: Option<bool>,
+        pinned: Option<bool>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<Memory>, usize), String> {
+        let which = format!("{SEEN} AND (?2 IS NULL OR (m.project IS NULL) = ?2) AND (?3 IS NULL OR m.pinned = ?3)");
         let db = self.db();
         let total: i64 = db
-            .query_row(&format!("SELECT count(*) FROM memories m WHERE {WHICH}"), params![project, pinned], |r| r.get(0))
+            .query_row(&format!("SELECT count(*) FROM memories m WHERE {which}"), params![project, global, pinned], |r| r.get(0))
             .map_err(failed)?;
         let mut query = db
             .prepare_cached(&format!(
-                "SELECT {COLUMNS} FROM memories m WHERE {WHICH} ORDER BY m.created_at DESC, m.n DESC LIMIT ?3 OFFSET ?4"
+                "SELECT {COLUMNS} FROM memories m WHERE {which} ORDER BY m.created_at DESC, m.n DESC LIMIT ?4 OFFSET ?5"
             ))
             .map_err(failed)?;
-        let page =
-            query.query_map(params![project, pinned, limit as i64, offset as i64], memory).and_then(Iterator::collect).map_err(failed)?;
+        let page = query
+            .query_map(params![project, global, pinned, limit as i64, offset as i64], memory)
+            .and_then(Iterator::collect)
+            .map_err(failed)?;
         Ok((page, total as usize))
     }
 
-    /// Stores a memory. It takes over the project, the pin and the links of those it replaces, and these are gone.
+    /// Stores a memory. It takes over the place, the pin and the links of those it replaces, and these are gone.
     pub fn remember(&self, new: &New) -> Result<Memory, String> {
         self.write(|db| {
             let old = new.replaces.iter().map(|id| living(db, id)).collect::<Result<Vec<_>, _>>()?;
-            let theirs: HashSet<Option<&str>> = old.iter().map(|m| m.project.as_deref()).collect();
-            let project = match new.project {
-                Some(given) => given,
-                None if theirs.len() > 1 => return Err("the memories it replaces are in different projects: give the project".into()),
-                None => theirs
-                    .into_iter()
-                    .next()
-                    .flatten()
-                    .or(new.own_project)
-                    .ok_or("no project: give one, or name your own in the Project header of the MCP settings")?,
-            };
+            let place = common_place(new.place, old.iter())?
+                .or(new.own_project.map(Place::Project))
+                .ok_or("no project: give one, or global: true, or name your own in the Project header of the MCP settings")?;
             let pinned = new.pinned.unwrap_or_else(|| old.iter().any(|m| m.pinned));
             let id = uuid::Uuid::now_v7().to_string();
-            let at = now();
             db.execute(
                 "INSERT INTO memories (id, project, text, embedding, pinned, source, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![id, project, new.text, blob(new.embedding), pinned, new.source, at],
+                params![id, place.project(), new.text, blob(new.embedding), pinned, new.source, now()],
             )
             .map_err(failed)?;
-            for memory in &old {
-                db.execute("UPDATE memories SET gone_at = ?2 WHERE id = ?1", params![memory.id, at]).map_err(failed)?;
-                record(db, &memory.id, "replaced", Some(&id), new.reason, None)?;
-                for (ours, other) in [("from_id", "to_id"), ("to_id", "from_id")] {
-                    db.execute(
-                        &format!(
-                            "INSERT OR IGNORE INTO links ({ours}, {other}, kind, created_at)
-                             SELECT ?2, l.{other}, l.kind, ?3 FROM links l JOIN memories m ON m.id = l.{other}
-                             WHERE l.{ours} = ?1 AND l.{other} <> ?2"
-                        ),
-                        params![memory.id, id, at],
-                    )
-                    .map_err(failed)?;
-                }
-            }
-            // A link between two of the replaced ones, or to a memory that is gone, says nothing about the new one.
-            db.execute(
-                "DELETE FROM links WHERE (from_id = ?1 OR to_id = ?1)
-                 AND EXISTS (SELECT 1 FROM memories m WHERE m.id IN (from_id, to_id) AND m.gone_at IS NOT NULL)",
-                [&id],
-            )
-            .map_err(failed)?;
+            take_place(db, &id, &old, new.reason)?;
             by_id(db, &id)
         })
     }
 
-    /// Changes a memory under its id; the old text goes to its history.
+    /// Changes a memory under its id; the old text goes to its history. It takes the place of those it replaces.
     pub fn change(&self, id: &str, change: &Change) -> Result<Memory, String> {
+        if change.replaces.iter().any(|other| other == id) {
+            return Err("a memory does not replace itself: give the new text in text".into());
+        }
         self.write(|db| {
             let old = living(db, id)?;
+            let replaced = change.replaces.iter().map(|id| living(db, id)).collect::<Result<Vec<_>, _>>()?;
+            let place = common_place(change.place, replaced.iter().chain([&old]))?;
+            let pinned = change.pinned.or_else(|| replaced.iter().any(|m| m.pinned).then_some(true));
             let mut what = Vec::new();
             if let Some((text, embedding)) = change.text {
                 if text == old.text {
@@ -376,11 +414,12 @@ impl Store {
                 db.execute("UPDATE memories SET text = ?2, embedding = ?3 WHERE id = ?1", params![id, text, blob(embedding)])
                     .map_err(failed)?;
             }
-            if let Some(project) = change.project.filter(|p| old.project.as_deref() != Some(p)) {
-                db.execute("UPDATE memories SET project = ?2 WHERE id = ?1", params![id, project]).map_err(failed)?;
-                what.push(format!("project {} to {project}", old.project.as_deref().unwrap_or("none")));
+            if let Some(place) = place.filter(|p| *p != Place::of(&old)) {
+                db.execute("UPDATE memories SET project = ?2 WHERE id = ?1", params![id, place.project()]).map_err(failed)?;
+                let name = |p: Place| p.project().map_or("global".to_string(), |name| format!("project {name}"));
+                what.push(format!("{} to {}", name(Place::of(&old)), name(place)));
             }
-            if let Some(pinned) = change.pinned.filter(|p| *p != old.pinned) {
+            if let Some(pinned) = pinned.filter(|p| *p != old.pinned) {
                 db.execute("UPDATE memories SET pinned = ?2 WHERE id = ?1", params![id, pinned]).map_err(failed)?;
                 what.push(if pinned { "pinned" } else { "no longer pinned" }.to_string());
             }
@@ -388,12 +427,16 @@ impl Store {
                 db.execute("UPDATE memories SET source = ?2 WHERE id = ?1", params![id, source]).map_err(failed)?;
                 what.push(format!("source was {}", old.source.as_deref().unwrap_or("none")));
             }
-            if change.text.is_none() && what.is_empty() {
+            let changed = change.text.is_some() || !what.is_empty();
+            if !changed && replaced.is_empty() {
                 return Err("nothing to change: the memory is like this already".into());
             }
-            what.extend(change.reason.map(str::to_string));
-            let reason = (!what.is_empty()).then(|| what.join("; "));
-            record(db, id, "changed", None, reason.as_deref(), change.text.map(|_| old.text.as_str()))?;
+            if changed {
+                what.extend(change.reason.map(str::to_string));
+                let reason = (!what.is_empty()).then(|| what.join("; "));
+                record(db, id, "changed", None, reason.as_deref(), change.text.map(|_| old.text.as_str()))?;
+            }
+            take_place(db, id, &replaced, change.reason)?;
             by_id(db, id)
         })
     }
@@ -407,16 +450,16 @@ impl Store {
     }
 
     /// False: the link was there already.
-    pub fn link(&self, from: &str, to: &str, kind: &str) -> Result<bool, String> {
-        if from == to {
+    pub fn link(&self, one: &str, other: &str) -> Result<bool, String> {
+        if one == other {
             return Err("a memory is not linked to itself".into());
         }
         self.write(|db| {
-            living(db, from)?;
-            living(db, to)?;
+            living(db, one)?;
+            living(db, other)?;
             db.execute(
-                "INSERT OR IGNORE INTO links (from_id, to_id, kind, created_at) VALUES (?1, ?2, ?3, ?4)",
-                params![from, to, kind, now()],
+                "INSERT OR IGNORE INTO links (a_id, b_id, created_at) VALUES (min(?1, ?2), max(?1, ?2), ?3)",
+                params![one, other, now()],
             )
             .map(|n| n == 1)
             .map_err(failed)
