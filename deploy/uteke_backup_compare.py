@@ -11,6 +11,5 @@ with open(sys.argv[2], encoding="utf-8") as f:
 diff = {t: (manifest["tables"].get(t), live["tables"].get(t))
         for t in set(manifest["tables"]) | set(live["tables"])
         if manifest["tables"].get(t) != live["tables"].get(t)}
-print(json.dumps({"tables": len(manifest["tables"]), "counts_equal": manifest["counts"] == live["counts"],
-                  "differing_tables": diff}))
-sys.exit(1 if diff or manifest["counts"] != live["counts"] else 0)
+print(json.dumps({"tables": len(manifest["tables"]), "differing_tables": diff}))
+sys.exit(1 if diff else 0)

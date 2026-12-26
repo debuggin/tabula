@@ -5,16 +5,14 @@ python:3.13-slim container next to the live server (backup.sh does that).
   python uteke_backup.py restore /in/uteke-<stamp>.ndjson /restore/uteke.db
   python uteke_backup.py digest  <db>
 
-Why this way: Uteke's own exports (GET /export, `uteke export --full`) leave out deprecated
-rows, which include every superseded memory, so they are not complete. The SQLite online
-backup API gives a transactionally consistent snapshot of the live WAL database while the
+Why this way: the SQLite online backup API gives a transactionally consistent snapshot of the live WAL database while the
 server keeps running (never a raw file copy). The snapshot is then dumped table by table.
 
 NDJSON layout: line 1 is the manifest {"uteke_backup": {...}}: format, time, sqlite version,
 the schema statements in sqlite_master order, the columns and the row count and sha256 of
 every dumped table. Each later line is one row: {"t": table, "r": [values]}; a BLOB is
-{"$b64": ...}. Every ordinary table is dumped whole (memories with embeddings, deprecated rows,
-edges, rooms, timeline, ...). The FTS5 indexes are external-content, so their shadow tables
+{"$b64": ...}. Every ordinary table is dumped whole (memories with their vectors, those that are gone too,
+links and history). The FTS5 indexes are external-content, so their shadow tables
 are not dumped: restore rebuilds them from the restored rows.
 
 A table's sha256 is over its rows' canonical JSON lines, sorted, so it does not depend on row
@@ -74,17 +72,6 @@ def digest(db):
     return {t: dict(zip(("rows", "sha256"), table_digest(db, t))) for t in tables}
 
 
-def counts(db):
-    one = lambda q: db.execute(q).fetchone()[0]  # noqa: E731
-    return {"memories": one("SELECT count(*) FROM memories"),
-            "current": one("SELECT count(*) FROM memories WHERE deprecated = 0"),
-            "deprecated": one("SELECT count(*) FROM memories WHERE deprecated != 0"),
-            "memory_edges": one("SELECT count(*) FROM memory_edges"),
-            "supersedes": one("SELECT count(*) FROM memory_edges WHERE edge_type = 'supersedes'"),
-            "rooms": one("SELECT count(*) FROM rooms"),
-            "timeline_events": one("SELECT count(*) FROM timeline_events")}
-
-
 def backup(src_path, prefix):
     snap_path = prefix + ".snapshot.db"
     src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True, timeout=60)
@@ -96,7 +83,7 @@ def backup(src_path, prefix):
     schema, tables, virtual = layout(snap)
     manifest = {"format": FORMAT, "created_utc": datetime.now(timezone.utc).isoformat(),
                 "source": src_path, "sqlite": sqlite3.sqlite_version, "schema": schema,
-                "fts5": virtual, "columns": {}, "tables": digest(snap), "counts": counts(snap)}
+                "fts5": virtual, "columns": {}, "tables": digest(snap)}
     for t in tables:
         manifest["columns"][t] = [c[1] for c in snap.execute(f'PRAGMA table_info("{t}")')]
     ndjson = prefix + ".ndjson"
@@ -115,12 +102,10 @@ def backup(src_path, prefix):
     name = os.path.basename(ndjson)
     with open(ndjson + ".sha256", "w", newline="\n") as f:
         f.write(f"{h.hexdigest()}  {name}\n")
-    c = manifest["counts"]
+    rows = " ".join(f"{t}={v['rows']}" for t, v in manifest["tables"].items())
     with open(prefix + ".count", "w", newline="\n") as f:
-        f.write(f"memories={c['memories']} current={c['current']} deprecated={c['deprecated']} "
-                f"memory_edges={c['memory_edges']} supersedes={c['supersedes']} rooms={c['rooms']} "
-                f"timeline_events={c['timeline_events']} bytes={os.path.getsize(ndjson)}\n")
-    print(json.dumps({"ndjson": ndjson, "sha256": h.hexdigest(), "counts": c}))
+        f.write(f"{rows} bytes={os.path.getsize(ndjson)}\n")
+    print(f"{ndjson} sha256={h.hexdigest()} {rows}")
 
 
 def restore(ndjson, dst_path):
@@ -169,7 +154,7 @@ def restore(ndjson, dst_path):
         except sqlite3.DatabaseError as exc:
             problems.append(f"{v}: integrity-check: {exc}")
     db.commit()
-    print(json.dumps({"restored": dst_path, "counts": counts(db), "tables": len(got), "problems": problems}))
+    print(json.dumps({"restored": dst_path, "tables": got, "problems": problems}))
     sys.exit(1 if problems else 0)
 
 
@@ -185,7 +170,7 @@ def main():
             mem = sqlite3.connect(":memory:")
             db.backup(mem)
             db = mem
-        print(json.dumps({"counts": counts(db), "tables": digest(db)}))
+        print(json.dumps({"tables": digest(db)}))
     else:
         sys.exit(f"unknown command {cmd}")
 

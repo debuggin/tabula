@@ -5,9 +5,7 @@
 #     folder: the copy in UTEKE_BACKUP_FOLDER (its sha256 is checked here first)
 #     volume: the copy in the named volume memstore-uteke-backups (its sha256 is checked there)
 # The restore refuses an existing database, rebuilds the FTS indexes and checks every table's
-# hash against the backup's manifest. The embedding model cache is copied from the live volume
-# so a server on NEW_VOLUME needs no download. Then start a server on NEW_VOLUME (run_live.sh
-# for the live one) and rebuild its vector index with POST /repair.
+# hash against the backup's manifest.
 # Run on the Docker host.
 set -eu
 SOURCE=$1
@@ -25,7 +23,6 @@ fi
 OUT=$(cd "$UTEKE_BACKUP_FOLDER" && pwd)
 PY=python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 BACKUP_VOL=memstore-uteke-backups
-LIVE_VOL=memstore-uteke-live-data
 unset DOCKER_HOST
 
 if docker volume inspect "$VOLUME" >/dev/null 2>&1; then
@@ -53,5 +50,5 @@ esac
 
 docker volume create "$VOLUME" >/dev/null
 { stream_backup; tar -cf - -C "$HERE" uteke_backup.py; } \
-  | docker run -i --rm --network none -u 0:0 -v "$VOLUME":/restore -v "$LIVE_VOL":/live:ro "$PY" \
-    sh -c "mkdir -p /tmp/in && tar -C /tmp/in -ixf - && python /tmp/in/uteke_backup.py restore /tmp/in/$NAME.ndjson /restore/uteke.db && cp -a /live/models /restore/models && chown -R 1000:1000 /restore"
+  | docker run -i --rm --network none -u 0:0 -v "$VOLUME":/restore "$PY" \
+    sh -c "mkdir -p /tmp/in && tar -C /tmp/in -ixf - && python /tmp/in/uteke_backup.py restore /tmp/in/$NAME.ndjson /restore/uteke.db && chown -R 1000:1000 /restore"

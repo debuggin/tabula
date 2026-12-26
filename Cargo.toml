@@ -1,36 +1,30 @@
-[workspace]
-resolver = "2"
-members = [
-    "crates/uteke-privacy",
-    "crates/uteke-core",
-    "crates/uteke-cli",
-    "crates/uteke-server",
-    "crates/uteke-mcp",
-    "crates/docgen",
-]
-
-[workspace.package]
-version = "0.24.2"
+[package]
+name = "uteke"
+version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/codecoradev/uteke"
-description = "Long-term memory for AI agents: one offline Rust binary with hybrid vector and full-text recall"
-rust-version = "1.85"
-keywords = ["memory", "ai", "embedding", "vector-search", "semantic"]
-categories = ["command-line-utilities", "science"]
-readme = "README.md"
-homepage = "https://uteke.app"
+publish = false
+description = "Long-term memory for AI agents, served over MCP"
 
-[workspace.lints.rust]
+[[bin]]
+name = "uteke-serve"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-18"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde_json = "1"
+sha2 = "0.11"
+tiny_http = "0.12"
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
+uuid = { version = "1", features = ["v7"] }
+
+[lints.rust]
 unsafe_code = "deny"
 
 [profile.release]
-opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
-
-[profile.bench]
-opt-level = 3
-lto = true

@@ -1,8 +1,6 @@
 #!/bin/sh
 # Starts the live memory server memstore-uteke-live. This is the one way to start it.
-#   data:   named volume memstore-uteke-live-data at /data (uteke.db, its index, the model cache)
-#   config: named volume memstore-uteke-live-config, its file uteke.toml mounted read-only at
-#           /data/uteke.toml (fill it with config_sync.sh)
+#   data:   named volume memstore-uteke-live-data at /data (uteke.db)
 #   port:   loopback only, 127.0.0.1:8769 -> 8767
 #   tokens: live-token-rw.txt and live-token-ro.txt in the folder UTEKE_CREDENTIALS names (kept
 #           outside the repository), read here, never printed
@@ -41,7 +39,6 @@ RO=$(read_token live-token-ro.txt)
 docker run -d --name "$NAME" --restart unless-stopped \
   -p 127.0.0.1:8769:8767 \
   -v memstore-uteke-live-data:/data \
-  --mount type=volume,src=memstore-uteke-live-config,dst=/data/uteke.toml,volume-subpath=uteke.toml,readonly \
-  -e UTEKE_AUTH_TOKEN="$RW" -e UTEKE_READ_ONLY_TOKEN="$RO" -e UTEKE_NO_UPDATE_CHECK=1 \
-  "$IMAGE" --host 0.0.0.0
+  -e UTEKE_AUTH_TOKEN="$RW" -e UTEKE_READ_ONLY_TOKEN="$RO" \
+  "$IMAGE"
 echo "run_live: started $NAME from $IMAGE ($ID)"
