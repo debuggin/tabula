@@ -39,11 +39,11 @@ pub fn descriptions() -> Vec<Value> {
     vec![
         tool(
             "recall",
-            "Looks up what is known: decisions, rules, lessons and facts. Give one plain question for each thing you want to know, for example [\"may I use a lock here?\", \"who may push?\"]; each is searched alone, by meaning, and gets its own answers. A question about several things at once finds little. You get your project's memories and the global ones, which hold in every project and are marked global; where the two differ, your project's holds.",
+            "Looks up what is known: decisions, rules, lessons and facts. Give one plain question for each thing you want to know, for example [\"may I use a lock here?\", \"who may push?\"]; each is searched alone, by meaning, and gets its own answers. A question about several things at once finds little. All projects are searched, and each memory says where it holds: in the project it names, or, marked global, in every one. Where a global one and a project's own differ, the project's holds there.",
             json!({
                 "questions": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "One subject in each"},
                 "exact": {"type": "boolean", "description": "Search for the words themselves instead of the meaning: a name, a number, a quote"},
-                "project": project("Look from this project; without it from your own, or in all when your settings name none"),
+                "project": project("Only this project's memories and the global ones"),
                 "limit": {"type": "integer", "minimum": 1, "description": "The most answers for each question (10)"},
             }),
             &["questions"],
@@ -173,7 +173,7 @@ impl Tools {
         let given = Arguments(arguments);
         let own_project = own_project.map(str::to_string);
         Some(match name {
-            "recall" => self.recall(given, own_project).await,
+            "recall" => self.recall(given).await,
             "read" => self.read(given).await,
             "remember" => self.remember(given, own_project).await,
             "change" => self.change(given, own_project).await,
@@ -184,7 +184,7 @@ impl Tools {
         })
     }
 
-    async fn recall(&self, mut given: Arguments, own: Option<String>) -> Result<String, String> {
+    async fn recall(&self, mut given: Arguments) -> Result<String, String> {
         let questions = given.texts("questions")?;
         let exact = given.flag("exact")?.unwrap_or(false);
         let project = given.text("project")?;
@@ -193,45 +193,8 @@ impl Tools {
         if questions.is_empty() {
             return Err("questions is missing: a list with one question for each thing you want to know".into());
         }
-        let vectors = if exact { Vec::new() } else { self.embedder.questions(&questions).await? };
-        self.store
-            .with(move |store| {
-                let mut answer = Vec::new();
-                let project = view(store, project, own.as_deref(), &mut answer)?;
-                let mut told: HashMap<String, usize> = HashMap::new();
-                for (n, question) in questions.iter().enumerate() {
-                    let hits = match exact {
-                        true => store.by_words(question, project.as_deref(), limit)?,
-                        false => store.by_meaning(&vectors[n], project.as_deref(), limit)?,
-                    };
-                    answer.push(format!("## {}. {question}", n + 1));
-                    if hits.is_empty() {
-                        answer.push("nothing found".into());
-                    }
-                    for Hit { memory, score } in hits {
-                        let mut head = memory.id.clone();
-                        if let Some(score) = score {
-                            head.push_str(&format!(" {score:.2}"));
-                        }
-                        if project.is_none() || memory.project.is_none() {
-                            head.push_str(&format!(" {}", place(&memory)));
-                        }
-                        let first = *told.entry(memory.id.clone()).or_insert(n);
-                        if first < n {
-                            answer.push(format!("{head} | see question {}", first + 1));
-                            continue;
-                        }
-                        answer.push(format!("{head} | {}", memory.text));
-                        if let (None, Some(project)) = (&memory.project, &project) {
-                            for own in store.linked_in(project, &memory.id)? {
-                                answer.push(format!("  linked to it in {project}: {} | {}", own.id, first_line(&own.text)));
-                            }
-                        }
-                    }
-                }
-                Ok(answer.join("\n"))
-            })
-            .await
+        let vectors = if exact { None } else { Some(self.embedder.questions(&questions).await?) };
+        self.store.with(move |store| recalled(store, &questions, vectors.as_deref(), project, limit)).await
     }
 
     async fn read(&self, mut given: Arguments) -> Result<String, String> {
@@ -396,6 +359,46 @@ impl Tools {
     }
 }
 
+/// What each question finds, by the meaning when it has a vector and by the words themselves otherwise. All projects are
+/// searched unless one is named.
+fn recalled(
+    store: &Store,
+    questions: &[String],
+    vectors: Option<&[Vec<f32>]>,
+    project: Option<String>,
+    limit: usize,
+) -> Result<String, String> {
+    let mut answer = Vec::new();
+    let project = view(store, project, None, &mut answer)?;
+    let mut told: HashMap<String, usize> = HashMap::new();
+    for (n, question) in questions.iter().enumerate() {
+        let hits = match vectors {
+            None => store.by_words(question, project.as_deref(), limit)?,
+            Some(vectors) => store.by_meaning(&vectors[n], project.as_deref(), limit)?,
+        };
+        answer.push(format!("## {}. {question}", n + 1));
+        if hits.is_empty() {
+            answer.push("nothing found".into());
+        }
+        for Hit { memory, score } in hits {
+            let score = score.map(|score| format!(" {score:.2}")).unwrap_or_default();
+            let head = format!("{}{score} {}", memory.id, place(&memory));
+            let first = *told.entry(memory.id.clone()).or_insert(n);
+            if first < n {
+                answer.push(format!("{head} | see question {}", first + 1));
+                continue;
+            }
+            answer.push(format!("{head} | {}", memory.text));
+            if memory.project.is_none() {
+                for own in store.linked_in(project.as_deref(), &memory.id)? {
+                    answer.push(format!("  linked to it in {}: {} | {}", place(&own), own.id, first_line(&own.text)));
+                }
+            }
+        }
+    }
+    Ok(answer.join("\n"))
+}
+
 /// The project to look from. One that no memory is in is refused when the call gives it; when the agent's settings name it,
 /// it may be new and the answer says so. Either way a slip does not look like an empty answer.
 fn view(store: &Store, given: Option<String>, own: Option<&str>, answer: &mut Vec<String>) -> Result<Option<String>, String> {
@@ -455,4 +458,63 @@ fn at(memory: &Memory, known: &[String]) -> String {
 
 fn instead_of(replaced: &[String]) -> String {
     if replaced.is_empty() { String::new() } else { format!(", in the place of {}", replaced.join(", ")) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A vector of length 1 along one of its numbers.
+    fn along(n: usize) -> Vec<f32> {
+        (0..768).map(|i| f32::from(u8::from(i == n))).collect()
+    }
+
+    /// A global rule, and what departs from it in alpha and in beta; with their ids.
+    fn store() -> (Store, [String; 3]) {
+        let mut store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let mut save = |text, n, place| {
+            let (embedding, place) = (&along(n), Some(place));
+            let new = New { text, embedding, place, own_project: None, pinned: None, source: None, replaces: &[], reason: None };
+            store.remember(&new).unwrap().id
+        };
+        let rule = save("Every lamp is green.", 1, Place::Global);
+        let alpha = save("The lamp is red.", 2, Place::Project("alpha"));
+        let beta = save("The lamp is blue.", 3, Place::Project("beta"));
+        store.link(&rule, &alpha).unwrap();
+        store.link(&rule, &beta).unwrap();
+        (store, [rule, alpha, beta])
+    }
+
+    /// The answer to a question that is most like the memory with this number.
+    fn asked(store: &Store, n: usize, project: Option<&str>, limit: usize) -> Result<String, String> {
+        recalled(store, &["which lamp?".into()], Some(&[along(n)]), project.map(str::to_string), limit)
+    }
+
+    #[test]
+    fn all_projects_are_searched_and_each_answer_says_where_it_holds() {
+        let (store, [rule, alpha, beta]) = store();
+        assert_eq!(asked(&store, 3, None, 1).unwrap(), format!("## 1. which lamp?\n{beta} 1.00 beta | The lamp is blue."));
+        let words = recalled(&store, &["lamp is".into()], None, None, 10).unwrap();
+        for found in [format!("{rule} global | "), format!("{alpha} alpha | "), format!("{beta} beta | ")] {
+            assert!(words.contains(&found), "{found} is not in {words}");
+        }
+    }
+
+    #[test]
+    fn a_global_memory_shows_what_departs_from_it_in_each_project() {
+        let (store, [rule, alpha, beta]) = store();
+        let line = |project, id, text| format!("\n  linked to it in {project}: {id} | {text}");
+        let (alphas, betas) = (line("alpha", alpha, "The lamp is red."), line("beta", beta, "The lamp is blue."));
+        let whole = format!("## 1. which lamp?\n{rule} 1.00 global | Every lamp is green.");
+        assert_eq!(asked(&store, 1, None, 1).unwrap(), format!("{whole}{alphas}{betas}"));
+        assert_eq!(asked(&store, 1, Some("beta"), 1).unwrap(), format!("{whole}{betas}"));
+    }
+
+    #[test]
+    fn a_named_project_narrows_the_search() {
+        let (store, [_, alpha, beta]) = store();
+        let answer = asked(&store, 2, Some("beta"), 10).unwrap();
+        assert!(!answer.contains(&format!("{alpha} 1.00")) && answer.contains(&format!("{beta} 0.00 beta | ")), "{answer}");
+        assert_eq!(asked(&store, 2, Some("gamma"), 10).unwrap_err(), "no memory is in the project gamma; there are: alpha, beta");
+    }
 }

@@ -19,8 +19,9 @@ model that runs on the processor; no text leaves the machine.
 Nothing changes a memory but these calls. A memory that is replaced or forgotten is no longer found; `read` still shows it
 and says when, why and by what it was replaced.
 
-A memory belongs to one project or is global, never both. An agent finds the memories of its project and the global ones;
-where they differ, the project's hold. Its settings name its project, so that no call has to:
+A memory belongs to one project or is global, never both. `recall` searches all projects, and each answer names its place;
+where a global memory and a project's own differ, the project's holds there. An agent's settings name its project, so that no
+call has to: what it saves goes there, and `list` shows that project's memories and the global ones.
 
 ```json
 {

@@ -394,9 +394,10 @@ impl Store {
         Ok(Vec::new())
     }
 
-    /// The living memories of `project` that are linked to this one.
-    pub fn linked_in(&self, project: &str, id: &str) -> Result<Vec<Memory>, String> {
-        Ok(links(&self.db, id)?.into_iter().filter(|m| m.gone_at.is_none() && m.project.as_deref() == Some(project)).collect())
+    /// The living memories of `project`, or of every project, that are linked to this one.
+    pub fn linked_in(&self, project: Option<&str>, id: &str) -> Result<Vec<Memory>, String> {
+        let there = |m: &Memory| m.project.is_some() && (project.is_none() || m.project.as_deref() == project);
+        Ok(links(&self.db, id)?.into_iter().filter(|m| m.gone_at.is_none() && there(m)).collect())
     }
 
     /// A memory, those it is linked to, and everything that happened to it, the oldest first.
