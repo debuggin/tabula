@@ -278,7 +278,7 @@ impl Tools {
         self.store
             .with(move |store| {
                 let told = project.is_some() || global == Some(true) || !replaces.is_empty();
-                let picked = if told { None } else { store.nearest_project(&embedding, own_project.as_deref()) };
+                let picked = if told { None } else { store.nearest_project(&embedding, own_project.as_deref())? };
                 let place = given_place(global, project.as_deref().or(picked.as_deref()), own_project.as_deref())?;
                 let replaces = replaced(store, &replaces)?;
                 let known = store.projects()?;
@@ -427,7 +427,7 @@ fn recalled(
             }
             answer.push(format!("{head} | {}", memory.text));
             if memory.project.is_none() {
-                for own in store.linked_in(project.as_deref(), &memory.id)? {
+                for own in store.linked_in(project.as_deref(), &memory)? {
                     answer.push(format!("  linked to it in {}: {} | {}", place(&own), own.id, first_line(&own.text)));
                 }
             }
@@ -579,15 +579,15 @@ mod tests {
                 };
                 store.remember(&new).unwrap();
             }
-            store.nearest_project(&along(1), Some("alpha"))
+            store.nearest_project(&along(1), Some("alpha")).unwrap()
         };
         assert_eq!(save(9, 0.1, Place::Project("alpha")), None, "alpha has too few to tell");
         assert_eq!(save(1, 0.1, Place::Project("alpha")).unwrap(), "alpha");
         assert_eq!(save(20, 0.9, Place::Global).unwrap(), "alpha", "global ones do not count");
         assert_eq!(save(4, 0.5, Place::Project("beta")).unwrap(), "alpha", "four of ten are in beta");
         assert_eq!(save(1, 0.5, Place::Project("beta")).unwrap(), "beta", "as many in each, the nearest in beta");
-        assert_eq!(store.nearest_project(&along(1), None).unwrap(), "beta");
-        assert_eq!(store.nearest_project(&along(1), Some("a new one")), None);
+        assert_eq!(store.nearest_project(&along(1), None).unwrap().unwrap(), "beta");
+        assert_eq!(store.nearest_project(&along(1), Some("a new one")).unwrap(), None);
     }
 
     #[test]

@@ -8,7 +8,7 @@ python:3.13-slim container next to the live server (backup.sh does that).
 Why this way: the SQLite online backup API gives a transactionally consistent snapshot of the live WAL database while the
 server keeps running (never a raw file copy). The snapshot is then dumped table by table.
 
-NDJSON layout: line 1 is the manifest {"uteke_backup": {...}}: format, time, sqlite version,
+NDJSON layout: line 1 is the manifest {"uteke_backup": {...}}: format, time, sqlite version, layout (the user_version),
 the schema statements in sqlite_master order, the columns and the row count and sha256 of
 every dumped table. Each later line is one row: {"t": table, "r": [values]}; a BLOB is
 {"$b64": ...}. Every ordinary table is dumped whole (memories with their vectors, those that are gone too,
@@ -82,7 +82,8 @@ def backup(src_path, prefix):
         sys.exit("snapshot failed integrity_check")
     schema, tables, virtual = layout(snap)
     manifest = {"format": FORMAT, "created_utc": datetime.now(timezone.utc).isoformat(),
-                "source": src_path, "sqlite": sqlite3.sqlite_version, "schema": schema,
+                "source": src_path, "sqlite": sqlite3.sqlite_version,
+                "layout": snap.execute("PRAGMA user_version").fetchone()[0], "schema": schema,
                 "fts5": virtual, "columns": {}, "tables": digest(snap)}
     for t in tables:
         manifest["columns"][t] = [c[1] for c in snap.execute(f'PRAGMA table_info("{t}")')]
@@ -140,6 +141,8 @@ def restore(ndjson, dst_path):
         db.execute(item["sql"])
     for v in manifest["fts5"]:
         db.execute(f'INSERT INTO "{v}"("{v}") VALUES (\'rebuild\')')
+    # A backup without it is of the first layout, where 0 means that the vectors are made anew.
+    db.execute(f"PRAGMA user_version = {int(manifest.get('layout', 0))}")
     db.commit()
     problems = []
     got = digest(db)

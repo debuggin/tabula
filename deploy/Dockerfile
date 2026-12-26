@@ -15,15 +15,21 @@ RUN git init -q . \
  && git checkout -q FETCH_HEAD \
  && test "$(git rev-parse HEAD)" = "$UTEKE_COMMIT"
 
+# The cache keeps what other commits were built from. Cargo tells old from new by the times of the files, which are those of
+# the fetch, so it can take the program of one commit for that of another. What is the server's own is therefore built anew
+# each time; the libraries stay. A build has the cache to itself, or another could change the program before it is copied.
 FROM source AS test
 RUN --mount=type=cache,id=uteke-cargo-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=uteke-target-test,target=/src/target \
-    cargo test --locked -j 6
+    --mount=type=cache,id=uteke-target-test,target=/src/target,sharing=locked \
+    cargo clean --locked -p uteke \
+ && nice -n 10 cargo test --locked -j 4
 
 FROM source AS build
 RUN --mount=type=cache,id=uteke-cargo-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=uteke-target-release,target=/src/target \
-    cargo build --locked --release -j 6 && cp target/release/uteke-serve /usr/local/bin/
+    --mount=type=cache,id=uteke-target-release,target=/src/target,sharing=locked \
+    cargo clean --locked --release -p uteke \
+ && nice -n 10 cargo build --locked --release -j 4 \
+ && cp target/release/uteke-serve /usr/local/bin/
 
 FROM rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS runtime
 ADD --checksum=sha256:3a211fbea252c1e66290658f1b735b772056149f28321e71c308942cdb54b747 \

@@ -68,7 +68,8 @@ The matcher has the name the server has in the settings. Codex shows an agent th
 | `src/mcp.rs` | The protocol |
 | `src/caller.rs` | Which agent calls, the main one or one that it started |
 | `src/tools.rs` | The seven tools: their texts and their answers |
-| `src/store.rs` | The SQLite file: memories, links, history, both searches |
+| `src/store.rs` | The SQLite file: memories, links, history, both searches; its settings |
+| `src/store/schema.sql` | The tables, with what each key, index, view and check is for |
 | `src/embed.rs` | The embedding model |
 | `src/broad.rs` | The model that says whether a text holds more than one thing, and the program that runs it |
 | `deploy/` | Building, running, backing up: see [deploy/README.md](deploy/README.md) |
@@ -77,7 +78,9 @@ Everything waits as a coroutine and nothing is locked: one task owns the model a
 their work. SQLite alone knows only calls that wait for the disk; they run off the threads that serve.
 
 `cargo test` runs the tests. A question is compared with the vector of every memory. When a new version makes vectors in
-another way (`WAY` in `src/embed.rs`), it makes all of them anew at its first start, before it serves.
+another way (`WAY` in `src/embed.rs`), it makes all of them anew at its first start, before it serves. When it has other
+tables (`LAYOUT` in `src/store.rs`), it brings the store over at its first start, all of it or nothing; an older version
+refuses the file from then on, so make a backup first.
 
 ## Origin
 
