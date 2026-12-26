@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use crate::caller::Notes;
 use crate::tools::{READING, Tools, descriptions};
 
 pub const PROTOCOL: &str = "2025-06-18";
@@ -16,6 +17,7 @@ pub struct Caller<'a> {
     pub read_only: bool,
     /// The project named in the agent's settings.
     pub project: Option<&'a str>,
+    pub notes: &'a Notes,
 }
 
 /// The answer to `message`; none for a notification.
@@ -59,10 +61,15 @@ async fn call(tools: &Tools, mut params: Value, caller: &Caller<'_>) -> Result<V
         _ => return Err("arguments must be an object".into()),
     };
     let reading = READING.contains(&name.as_str());
+    let refused = match (reading, caller.read_only) {
+        (true, _) => None,
+        (false, true) => Some(format!("a read-only token cannot use {name}")),
+        (false, false) => caller.notes.agent(&params["_meta"]).await.refused().map(str::to_string),
+    };
     let started = std::time::Instant::now();
-    let result = match caller.read_only && !reading {
-        true => Err(format!("a read-only token cannot use {name}")),
-        false => tools.call(&name, arguments, caller.project).await.ok_or_else(|| format!("unknown tool: {name}"))?,
+    let result = match refused {
+        Some(why) => Err(why),
+        None => tools.call(&name, arguments, caller.project).await.ok_or_else(|| format!("unknown tool: {name}"))?,
     };
     let failed = result.is_err();
     eprintln!("{name} {} ms{}", started.elapsed().as_millis(), if failed { " refused or failed" } else { "" });

@@ -15,12 +15,16 @@ const VERY_NEAR: f32 = 0.70;
 /// The tools that change nothing: all that a read-only token may use.
 pub const READING: [&str; 3] = ["recall", "read", "list"];
 
+/// The one change that does nothing when the same call comes a second time.
+const SAFE_TO_REPEAT: &str = "link";
+
 pub struct Tools {
     pub store: Owner,
     pub embedder: Embedder,
 }
 
-/// What the tools say about themselves (MCP `tools/list`).
+/// What the tools say about themselves (MCP `tools/list`). Claude Code and Antigravity show an agent only their names at first,
+/// unless a tool has the mark `alwaysLoad`.
 pub fn descriptions() -> Vec<Value> {
     let id = json!({"type": "string", "description": "The memory's id, or as much of its beginning as names one memory"});
     let project = |what: &str| json!({"type": "string", "description": what});
@@ -33,13 +37,14 @@ pub fn descriptions() -> Vec<Value> {
             "name": name,
             "description": description,
             "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": false},
-            "annotations": {"readOnlyHint": READING.contains(&name)},
+            "annotations": {"readOnlyHint": READING.contains(&name), "idempotentHint": READING.contains(&name) || name == SAFE_TO_REPEAT},
+            "_meta": {"anthropic/alwaysLoad": true, "antigravity/alwaysLoad": true},
         })
     };
     vec![
         tool(
             "recall",
-            "Looks up what is known: decisions, rules, lessons and facts. Give one plain question for each thing you want to know, for example [\"may I use a lock here?\", \"who may push?\"]; each is searched alone, by meaning, and gets its own answers. A question about several things at once finds little. All projects are searched, and each memory says where it holds: in the project it names, or, marked global, in every one. Where a global one and a project's own differ, the project's holds there.",
+            "Looks up what is known: decisions, rules, lessons and facts. Take it before you decide, change, delete, hand over or answer something: what you are about to do may have been settled already. Give one plain question for each thing you want to know, for example [\"may I use a lock here?\", \"who may push?\"]; each is searched alone, by meaning, and gets its own answers. A question about several things at once finds little. All projects are searched, and each memory says where it holds: in the project it names, or, marked global, in every one. Where a global one and a project's own differ, the project's holds there.",
             json!({
                 "questions": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "One subject in each"},
                 "exact": {"type": "boolean", "description": "Search for the words themselves instead of the meaning: a name, a number, a quote"},

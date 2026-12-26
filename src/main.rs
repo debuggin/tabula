@@ -1,4 +1,5 @@
-//! A memory for AI agents, served over MCP (`POST /mcp`). `GET /health` answers once it serves.
+//! A memory for AI agents, served over MCP (`POST /mcp`). `POST /caller` takes the note of Claude Code's hook, and `GET /health` answers
+//! once it serves.
 //!
 //! Its settings are environment variables, all of them needed:
 //! - `UTEKE_STORE`: the SQLite file
@@ -7,6 +8,7 @@
 //! - `UTEKE_ONNX_RUNTIME`: the ONNX Runtime library
 //! - `UTEKE_AUTH_TOKEN`, `UTEKE_READ_ONLY_TOKEN`: the bearer tokens for every tool, and for those that only read
 
+mod caller;
 mod embed;
 mod mcp;
 mod store;
@@ -27,6 +29,7 @@ const LONGEST: usize = 1024 * 1024;
 
 struct App {
     tools: tools::Tools,
+    notes: caller::Notes,
     full: [u8; 32],
     read_only: [u8; 32],
 }
@@ -52,9 +55,14 @@ async fn run() -> Result<(), String> {
     if renewed > 0 {
         eprintln!("made {renewed} vectors anew");
     }
-    let app = App { tools: tools::Tools { store: store::Owner::new(store), embedder }, full, read_only };
-    let routes =
-        Router::new().route("/health", get("ok")).route("/mcp", post(mcp)).layer(DefaultBodyLimit::max(LONGEST)).with_state(Arc::new(app));
+    let app = App { tools: tools::Tools { store: store::Owner::new(store), embedder }, notes: caller::Notes::new(), full, read_only };
+    // A note has the arguments of the call in it, and more.
+    let told = post(told).layer(DefaultBodyLimit::max(2 * LONGEST));
+    let routes = Router::new()
+        .route("/health", get("ok"))
+        .route("/mcp", post(mcp).layer(DefaultBodyLimit::max(LONGEST)))
+        .route("/caller", told)
+        .with_state(Arc::new(app));
     let listener = tokio::net::TcpListener::bind(&listen).await.map_err(|e| format!("listen on {listen}: {e}"))?;
     eprintln!("uteke-serve {} on {listen}", env!("CARGO_PKG_VERSION"));
     axum::serve(listener, routes).await.map_err(|e| format!("serve on {listen}: {e}"))
@@ -75,13 +83,27 @@ fn read_only(app: &App, headers: &HeaderMap) -> Option<bool> {
     }
 }
 
+fn no_token() -> Response {
+    (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "a valid bearer token is needed").into_response()
+}
+
+async fn told(State(app): State<Arc<App>>, headers: HeaderMap, note: String) -> Response {
+    if read_only(&app, &headers).is_none() {
+        return no_token();
+    }
+    match app.notes.keep(&note) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(why) => (StatusCode::BAD_REQUEST, why).into_response(),
+    }
+}
+
 async fn mcp(State(app): State<Arc<App>>, headers: HeaderMap, message: String) -> Response {
     let Some(read_only) = read_only(&app, &headers) else {
-        return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "a valid bearer token is needed").into_response();
+        return no_token();
     };
     let project = headers.get("Project").and_then(|p| p.to_str().ok()).map(str::trim).filter(|p| !p.is_empty());
     let version = [("MCP-Protocol-Version", mcp::PROTOCOL)];
-    match mcp::answer(&app.tools, &message, &mcp::Caller { read_only, project }).await {
+    match mcp::answer(&app.tools, &message, &mcp::Caller { read_only, project, notes: &app.notes }).await {
         Some(answer) => (version, [(header::CONTENT_TYPE, "application/json")], answer).into_response(),
         None => (StatusCode::ACCEPTED, version).into_response(),
     }

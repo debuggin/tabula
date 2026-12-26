@@ -41,12 +41,26 @@ there. An agent's settings name its project, and `list` shows that project's mem
 
 There are two tokens: one for every tool, one for `recall`, `read` and `list` only.
 
+Only a main agent changes memories. One that it started looks them up, also with the first token, and is told to take what
+should be saved to the agent that started it. Codex and Antigravity say by themselves which of the two calls. For Claude Code
+a hook says it just before the call; it stands once in the `settings.json` of each account, and without it nothing is changed:
+
+```json
+{ "hooks": { "PreToolUse": [ { "matcher": "mcp__uteke__.*", "hooks": [
+    { "type": "http", "url": "http://127.0.0.1:8769/caller",
+      "headers": { "Authorization": "Bearer $UTEKE_TOKEN" }, "allowedEnvVars": ["UTEKE_TOKEN"] } ] } ] } }
+```
+
+The matcher has the name the server has in the settings. Codex shows an agent the tools from the start only with
+`direct_only_tool_namespaces = ["mcp__uteke"]` below `[features.code_mode]` in its `config.toml`.
+
 ## The code
 
 | File | What it holds |
 |---|---|
 | `src/main.rs` | The settings (environment variables), the HTTP side and the tokens |
 | `src/mcp.rs` | The protocol |
+| `src/caller.rs` | Which agent calls, the main one or one that it started |
 | `src/tools.rs` | The seven tools: their texts and their answers |
 | `src/store.rs` | The SQLite file: memories, links, history, both searches |
 | `src/embed.rs` | The embedding model |
