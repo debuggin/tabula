@@ -1,5 +1,5 @@
 [package]
-name = "uteke"
+name = "tabula"
 version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -7,7 +7,7 @@ publish = false
 description = "Long-term memory for AI agents, served over MCP"
 
 [[bin]]
-name = "uteke-serve"
+name = "tabula"
 path = "src/main.rs"
 
 [dependencies]

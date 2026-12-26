@@ -1,0 +1,19 @@
+# Daily verified backup of the Tabula store (backup.sh), started by tabula-backup@<user>.timer.
+# The instance name is the user it runs as, who must be able to use docker.
+# Machine-local paths come from /etc/tabula/backup.env (not in the repository):
+#   TABULA_DEPLOY=<this deploy folder of a checkout>
+#   TABULA_BACKUP_FOLDER=<existing host folder for the second copy of each backup>
+# Install: copy both units into /etc/systemd/system/, then
+#   systemctl daemon-reload && systemctl enable --now tabula-backup@<user>.timer
+[Unit]
+Description=Tabula daily backup (backup.sh) as %i
+Requires=docker.service
+After=docker.service local-fs.target
+
+[Service]
+Type=oneshot
+User=%i
+Group=%i
+EnvironmentFile=/etc/tabula/backup.env
+ExecStart=/bin/sh -c 'exec /bin/sh "$TABULA_DEPLOY/backup.sh"'
+TimeoutStartSec=900

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Backs up a beads store (bd, embedded Dolt) as a snapshot of its whole database: records,
-# settings, key-value entries and history. Meant for UTEKE_BACKUP_SECOND (see backup.sh), whose
+# settings, key-value entries and history. Meant for TABULA_BACKUP_SECOND (see backup.sh), whose
 # log and failure handling it shares.
 #
 #   1. snapshot:  bd's own backup (`bd backup sync`) writes the database to

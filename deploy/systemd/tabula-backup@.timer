@@ -1,12 +1,12 @@
-# Runs uteke-backup@<user>.service daily at 13:15 host time. Persistent=true: when the host was
+# Runs tabula-backup@<user>.service daily at 13:15 host time. Persistent=true: when the host was
 # not running at 13:15, the missed run starts as soon as it (and docker.service) next start.
 [Unit]
-Description=Uteke daily backup timer (%i)
+Description=Tabula daily backup timer (%i)
 
 [Timer]
 OnCalendar=*-*-* 13:15:00
 Persistent=true
-Unit=uteke-backup@%i.service
+Unit=tabula-backup@%i.service
 
 [Install]
 WantedBy=timers.target

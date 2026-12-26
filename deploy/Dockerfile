@@ -1,35 +1,35 @@
 # syntax=docker/dockerfile:1
 # The server, built from one commit of this repository. deploy/build.sh sends this file with no build context and
 # names the commit; nothing is read from a local checkout.
-#   source  the commit, fetched from UTEKE_REPO
+#   source  the commit, fetched from TABULA_REPO
 #   test    its tests (build.sh runs this stage first; a failure stops the build)
 #   build   the program
 #   final   the program, the two libraries that run models and the two models, each download pinned by its SHA-256
 
 FROM rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS source
-ARG UTEKE_REPO=https://github.com/debuggin/tabula.git
-ARG UTEKE_COMMIT
+ARG TABULA_REPO=https://github.com/debuggin/tabula.git
+ARG TABULA_COMMIT
 WORKDIR /src
 RUN git init -q . \
- && git fetch -q --depth 1 "$UTEKE_REPO" "$UTEKE_COMMIT" \
+ && git fetch -q --depth 1 "$TABULA_REPO" "$TABULA_COMMIT" \
  && git checkout -q FETCH_HEAD \
- && test "$(git rev-parse HEAD)" = "$UTEKE_COMMIT"
+ && test "$(git rev-parse HEAD)" = "$TABULA_COMMIT"
 
 # The cache keeps what other commits were built from. Cargo tells old from new by the times of the files, which are those of
 # the fetch, so it can take the program of one commit for that of another. What is the server's own is therefore built anew
 # each time; the libraries stay. A build has the cache to itself, or another could change the program before it is copied.
 FROM source AS test
-RUN --mount=type=cache,id=uteke-cargo-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=uteke-target-test,target=/src/target,sharing=locked \
-    cargo clean --locked -p uteke \
+RUN --mount=type=cache,id=tabula-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=tabula-target-test,target=/src/target,sharing=locked \
+    cargo clean --locked -p tabula \
  && nice -n 10 cargo test --locked -j 4
 
 FROM source AS build
-RUN --mount=type=cache,id=uteke-cargo-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=uteke-target-release,target=/src/target,sharing=locked \
-    cargo clean --locked --release -p uteke \
+RUN --mount=type=cache,id=tabula-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=tabula-target-release,target=/src/target,sharing=locked \
+    cargo clean --locked --release -p tabula \
  && nice -n 10 cargo build --locked --release -j 4 \
- && cp target/release/uteke-serve /usr/local/bin/
+ && cp target/release/tabula /usr/local/bin/
 
 FROM rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS runtime
 ADD --checksum=sha256:3a211fbea252c1e66290658f1b735b772056149f28321e71c308942cdb54b747 \
@@ -63,10 +63,10 @@ ADD --chmod=0444 --checksum=sha256:4dda02faaf32bc91031dc8c88457ac272b00c1016cc67
 COPY --from=decision /decision.gguf /model/
 COPY --from=llama /llama /usr/local/lib/llama
 COPY --from=runtime /libonnxruntime.so /usr/local/lib/
-COPY --from=build /usr/local/bin/uteke-serve /usr/local/bin/
-ARG UTEKE_COMMIT
-LABEL org.opencontainers.image.revision="${UTEKE_COMMIT}"
-ENV UTEKE_STORE=/data/uteke.db UTEKE_MODEL=/model UTEKE_ONNX_RUNTIME=/usr/local/lib/libonnxruntime.so \
-    UTEKE_DECISION_MODEL=/model/decision.gguf UTEKE_LLAMA_SERVER=/usr/local/lib/llama/llama-server UTEKE_LISTEN=0.0.0.0:8767
+COPY --from=build /usr/local/bin/tabula /usr/local/bin/
+ARG TABULA_COMMIT
+LABEL org.opencontainers.image.revision="${TABULA_COMMIT}"
+ENV TABULA_STORE=/data/tabula.db TABULA_MODEL=/model TABULA_ONNX_RUNTIME=/usr/local/lib/libonnxruntime.so \
+    TABULA_DECISION_MODEL=/model/decision.gguf TABULA_LLAMA_SERVER=/usr/local/lib/llama/llama-server TABULA_LISTEN=0.0.0.0:8767
 USER 1000:1000
-ENTRYPOINT ["/usr/local/bin/uteke-serve"]
+ENTRYPOINT ["/usr/local/bin/tabula"]

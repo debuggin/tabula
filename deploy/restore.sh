@@ -1,9 +1,9 @@
 #!/bin/sh
-# Rebuilds a Uteke database from a backup into a NEW named volume, with no host-folder mount:
+# Rebuilds a Tabula database from a backup into a NEW named volume, with no host-folder mount:
 # the script and the backup reach the container as a tar stream on stdin.
-#   UTEKE_BACKUP_FOLDER=<backups folder> sh restore.sh folder|volume uteke-<UTC stamp> NEW_VOLUME
-#     folder: the copy in UTEKE_BACKUP_FOLDER (its sha256 is checked here first)
-#     volume: the copy in the named volume memstore-uteke-backups (its sha256 is checked there)
+#   TABULA_BACKUP_FOLDER=<backups folder> sh restore.sh folder|volume tabula-<UTC stamp> NEW_VOLUME
+#     folder: the copy in TABULA_BACKUP_FOLDER (its sha256 is checked here first)
+#     volume: the copy in the named volume tabula-backups (its sha256 is checked there)
 # The restore refuses an existing database, rebuilds the FTS indexes and checks every table's
 # hash against the backup's manifest.
 # Run on the Docker host.
@@ -12,17 +12,17 @@ SOURCE=$1
 NAME=$2
 VOLUME=$3
 HERE=$(cd "$(dirname "$0")" && pwd)
-if [ -z "${UTEKE_BACKUP_FOLDER:-}" ]; then
-  echo "restore: UTEKE_BACKUP_FOLDER is not set; name the folder holding the backups (the folder backup.sh writes its host copy to)" >&2
+if [ -z "${TABULA_BACKUP_FOLDER:-}" ]; then
+  echo "restore: TABULA_BACKUP_FOLDER is not set; name the folder holding the backups (the folder backup.sh writes its host copy to)" >&2
   exit 2
 fi
-if [ ! -d "$UTEKE_BACKUP_FOLDER" ]; then
-  echo "restore: UTEKE_BACKUP_FOLDER=$UTEKE_BACKUP_FOLDER is not a folder" >&2
+if [ ! -d "$TABULA_BACKUP_FOLDER" ]; then
+  echo "restore: TABULA_BACKUP_FOLDER=$TABULA_BACKUP_FOLDER is not a folder" >&2
   exit 2
 fi
-OUT=$(cd "$UTEKE_BACKUP_FOLDER" && pwd)
+OUT=$(cd "$TABULA_BACKUP_FOLDER" && pwd)
 PY=python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
-BACKUP_VOL=memstore-uteke-backups
+BACKUP_VOL=tabula-backups
 unset DOCKER_HOST
 
 if docker volume inspect "$VOLUME" >/dev/null 2>&1; then
@@ -49,6 +49,6 @@ case "$SOURCE" in
 esac
 
 docker volume create "$VOLUME" >/dev/null
-{ stream_backup; tar -cf - -C "$HERE" uteke_backup.py; } \
+{ stream_backup; tar -cf - -C "$HERE" tabula_backup.py; } \
   | docker run -i --rm --network none -u 0:0 -v "$VOLUME":/restore "$PY" \
-    sh -c "mkdir -p /tmp/in && tar -C /tmp/in -ixf - && python /tmp/in/uteke_backup.py restore /tmp/in/$NAME.ndjson /restore/uteke.db && chown -R 1000:1000 /restore"
+    sh -c "mkdir -p /tmp/in && tar -C /tmp/in -ixf - && python /tmp/in/tabula_backup.py restore /tmp/in/$NAME.ndjson /restore/tabula.db && chown -R 1000:1000 /restore"

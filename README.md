@@ -1,4 +1,4 @@
-# Uteke
+# Tabula
 
 A memory for AI agents: what was decided, ruled and learned, found again by its meaning. It is an
 [MCP](https://modelcontextprotocol.io) server over HTTP and nothing else. One program, one SQLite file, and two models
@@ -38,7 +38,7 @@ there. An agent's settings name its project, and `list` shows that project's mem
 ```json
 {
   "mcpServers": {
-    "uteke": {
+    "tabula": {
       "type": "http",
       "url": "http://127.0.0.1:8769/mcp",
       "headers": { "Authorization": "Bearer <token>", "Project": "<project>" }
@@ -54,14 +54,14 @@ should be saved to the agent that started it. Codex and Antigravity say by thems
 a hook says it just before the call; it stands once in the `settings.json` of each account, and without it nothing is changed:
 
 ```json
-{ "hooks": { "PreToolUse": [ { "matcher": "mcp__uteke__.*", "hooks": [
+{ "hooks": { "PreToolUse": [ { "matcher": "mcp__tabula__.*", "hooks": [
     { "type": "http", "url": "http://127.0.0.1:8769/caller",
-      "headers": { "Authorization": "Bearer $UTEKE_TOKEN" }, "allowedEnvVars": ["UTEKE_TOKEN"] } ] } ] } }
+      "headers": { "Authorization": "Bearer $TABULA_TOKEN" }, "allowedEnvVars": ["TABULA_TOKEN"] } ] } ] } }
 ```
 
 [deploy/install.sh](deploy/README.md#putting-it-into-the-agents) puts all of this into the settings of each agent.
 The matcher has the name the server has in the settings. Codex shows an agent the tools from the start only with
-`direct_only_tool_namespaces = ["mcp__uteke"]` below `[features.code_mode]` in its `config.toml`.
+`direct_only_tool_namespaces = ["mcp__tabula"]` below `[features.code_mode]` in its `config.toml`.
 
 ## The code
 

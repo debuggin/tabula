@@ -2,13 +2,13 @@
 //! once it serves.
 //!
 //! Its settings are environment variables, all of them needed:
-//! - `UTEKE_STORE`: the SQLite file
-//! - `UTEKE_MODEL`: the folder with the embedding model
-//! - `UTEKE_LISTEN`: address and port
-//! - `UTEKE_ONNX_RUNTIME`: the ONNX Runtime library
-//! - `UTEKE_DECISION_MODEL`: the file of the model that says whether a text holds more than one thing
-//! - `UTEKE_LLAMA_SERVER`: the program that runs it
-//! - `UTEKE_AUTH_TOKEN`, `UTEKE_READ_ONLY_TOKEN`: the bearer tokens for every tool, and for those that only read
+//! - `TABULA_STORE`: the SQLite file
+//! - `TABULA_MODEL`: the folder with the embedding model
+//! - `TABULA_LISTEN`: address and port
+//! - `TABULA_ONNX_RUNTIME`: the ONNX Runtime library
+//! - `TABULA_DECISION_MODEL`: the file of the model that says whether a text holds more than one thing
+//! - `TABULA_LLAMA_SERVER`: the program that runs it
+//! - `TABULA_AUTH_TOKEN`, `TABULA_READ_ONLY_TOKEN`: the bearer tokens for every tool, and for those that only read
 
 mod broad;
 mod caller;
@@ -41,7 +41,7 @@ struct App {
 #[tokio::main]
 async fn main() {
     if let Err(cause) = run().await {
-        eprintln!("uteke-serve: {cause}");
+        eprintln!("tabula: {cause}");
         std::process::exit(1);
     }
 }
@@ -51,11 +51,11 @@ fn setting(name: &str) -> Result<String, String> {
 }
 
 async fn run() -> Result<(), String> {
-    let listen = setting("UTEKE_LISTEN")?;
-    let (full, read_only) = (digest(&setting("UTEKE_AUTH_TOKEN")?), digest(&setting("UTEKE_READ_ONLY_TOKEN")?));
-    let mut store = store::Store::open(&PathBuf::from(setting("UTEKE_STORE")?))?;
-    let embedder = embed::Embedder::load(&PathBuf::from(setting("UTEKE_MODEL")?), &PathBuf::from(setting("UTEKE_ONNX_RUNTIME")?))?;
-    let broad = broad::Broad::new(setting("UTEKE_LLAMA_SERVER")?.into(), setting("UTEKE_DECISION_MODEL")?.into())?;
+    let listen = setting("TABULA_LISTEN")?;
+    let (full, read_only) = (digest(&setting("TABULA_AUTH_TOKEN")?), digest(&setting("TABULA_READ_ONLY_TOKEN")?));
+    let mut store = store::Store::open(&PathBuf::from(setting("TABULA_STORE")?))?;
+    let embedder = embed::Embedder::load(&PathBuf::from(setting("TABULA_MODEL")?), &PathBuf::from(setting("TABULA_ONNX_RUNTIME")?))?;
+    let broad = broad::Broad::new(setting("TABULA_LLAMA_SERVER")?.into(), setting("TABULA_DECISION_MODEL")?.into())?;
     let renewed = store.renew_vectors(&embedder).await?;
     if renewed > 0 {
         eprintln!("made {renewed} vectors anew");
@@ -70,7 +70,7 @@ async fn run() -> Result<(), String> {
         .route("/caller", told)
         .with_state(Arc::new(app));
     let listener = tokio::net::TcpListener::bind(&listen).await.map_err(|e| format!("listen on {listen}: {e}"))?;
-    eprintln!("uteke-serve {} on {listen}", env!("CARGO_PKG_VERSION"));
+    eprintln!("tabula {} on {listen}", env!("CARGO_PKG_VERSION"));
     axum::serve(listener, routes).await.map_err(|e| format!("serve on {listen}: {e}"))
 }
 

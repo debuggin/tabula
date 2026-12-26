@@ -1,7 +1,7 @@
 """Check a throwaway server started on a restored backup (backup.sh runs this inside the throwaway
 container's network namespace, so the server is at 127.0.0.1:8767).
 
-  UTEKE_VERIFY_TOKEN=... python uteke_backup_verify_server.py /data/uteke.db
+  TABULA_VERIFY_TOKEN=... python tabula_backup_verify_server.py /data/tabula.db
 
 The token is the read-only one. Passes when the server counts the living memories as the file holds
 them, finds one by its own text, and still reads one that is gone."""
@@ -13,8 +13,8 @@ import sys
 import time
 import urllib.request
 
-URL = os.environ.get("UTEKE_VERIFY_URL", "http://127.0.0.1:8767")
-TOKEN = os.environ["UTEKE_VERIFY_TOKEN"]
+URL = os.environ.get("TABULA_VERIFY_URL", "http://127.0.0.1:8767")
+TOKEN = os.environ["TABULA_VERIFY_TOKEN"]
 
 
 def tool(name, **arguments):

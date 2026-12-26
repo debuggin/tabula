@@ -9,10 +9,10 @@
 # The program that does it is agents.py of Pensum, which knows no server by itself; the clone of Pensum lies beside this
 # one.
 set -eu
-NAME=uteke
+NAME=tabula
 URL=http://127.0.0.1:8769/mcp
-TOKEN=UTEKE_TOKEN
-READ_ONLY_TOKEN=UTEKE_READ_ONLY_TOKEN # for Codex and Antigravity
+TOKEN=TABULA_TOKEN
+READ_ONLY_TOKEN=TABULA_READ_ONLY_TOKEN # for Codex and Antigravity
 AGENTS=$(dirname "$0")/../../pensum/deploy/agents.py
 [ -f "$AGENTS" ] || { echo "install: $AGENTS is not there; the clone of Pensum belongs beside this one" >&2; exit 1; }
 PYTHON=$(command -v python || command -v python3)

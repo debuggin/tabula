@@ -1,10 +1,10 @@
 #!/bin/sh
 # Backup retention: at most the KEEP newest verified backups stay. Deletes the files
-# uteke_retention.py names from DIR/backups.manifest, one exact path at a time with rm -f --
+# tabula_retention.py names from DIR/backups.manifest, one exact path at a time with rm -f --
 # (rmdir for a name that ends in /, which fails when anything unrecorded is in that folder),
 # logs each name, and appends a "deleted" record to the manifest (the "written" record stays).
 # With VOLUME and IMAGE, the same exact names are also deleted from the backup volume's copy
-# (memstore-uteke-backups), one rm -f -- per name in a container of IMAGE. backup.sh and
+# (tabula-backups), one rm -f -- per name in a container of IMAGE. backup.sh and
 # beads_backup.sh call this only after the current run's backup passed its checks.
 #   sh retention.sh DIR [VOLUME IMAGE]
 set -eu
@@ -20,7 +20,7 @@ if [ -n "$VOLUME" ] && [ -z "$IMAGE" ]; then
   exit 1
 fi
 
-NAMES=$(python3 "$HERE/uteke_retention.py" "$MANIFEST" "$KEEP")
+NAMES=$(python3 "$HERE/tabula_retention.py" "$MANIFEST" "$KEEP")
 if [ -z "$NAMES" ]; then
   echo "retention: at most $KEEP backups; nothing to delete"
   exit 0

@@ -2,10 +2,10 @@
 
 | Path | What it is |
 |---|---|
-| `Dockerfile`, `build.sh` | `sh build.sh <commit>` fetches that commit from the repository, runs its tests, and builds the image `uteke:<first 12 characters of the commit>` |
+| `Dockerfile`, `build.sh` | `sh build.sh <commit>` fetches that commit from the repository, runs its tests, and builds the image `tabula:<first 12 characters of the commit>` |
 | `run_live.sh` | Starts the live server |
 | `install.sh` | Puts the server into every agent on this machine, or takes it out, and makes each agent call it |
-| `backup.sh`, `retention.sh`, `restore.sh`, `uteke_backup*.py`, `uteke_retention.py`, `systemd/` | Daily verified backup (systemd timer), retention, restore |
+| `backup.sh`, `retention.sh`, `restore.sh`, `tabula_backup*.py`, `tabula_retention.py`, `systemd/` | Daily verified backup (systemd timer), retention, restore |
 | `beads_backup.sh`, `beads_compare.py` | Backs up a [beads](https://github.com/gastownhall/beads) store with every run of `backup.sh`, and cleans it up |
 
 ## Building
@@ -23,22 +23,22 @@ folder: scripts go into containers on stdin, and files come out as tar streams.
 
 | Named volume | Holds |
 |---|---|
-| `memstore-uteke-live-data` | `/data/uteke.db`, the whole store |
-| `memstore-uteke-backups` | the volume copy of every backup |
+| `tabula-data` | `/data/tabula.db`, the whole store |
+| `tabula-backups` | the volume copy of every backup |
 
-`UTEKE_CREDENTIALS=<folder> sh run_live.sh uteke:<tag>` starts the server on 127.0.0.1:8769. The folder holds
+`TABULA_CREDENTIALS=<folder> sh run_live.sh tabula:<tag>` starts the server on 127.0.0.1:8769. The folder holds
 `live-token-rw.txt` and `live-token-ro.txt`, the tokens for every tool and for those that only read; keep it outside any
-repository. The script refuses when a container named `memstore-uteke-live` exists.
+repository. The script refuses when a container named `tabula` exists.
 
 The server needs about 3 GB more while memories are saved, and gives them back two minutes after the last one.
 
 The settings are the environment variables named at the top of `src/main.rs`. The image sets all but the tokens.
 
-New image over the same data: `docker stop memstore-uteke-live && docker rm memstore-uteke-live`, then `run_live.sh` with the
+New image over the same data: `docker stop tabula && docker rm tabula`, then `run_live.sh` with the
 new image's name.
 
 An image with newer tables brings the store to them when it starts. Before that it copies the store into the same volume as
-`uteke.tables-<version>.db`, so three times the size of the store has to be free. When something would be lost or the
+`tabula.tables-<version>.db`, so three times the size of the store has to be free. When something would be lost or the
 container is stopped on the way, the store stays as it was. An older image refuses a store with newer tables; to go back,
 restore a backup. The copy stays until you remove it.
 
@@ -51,8 +51,8 @@ sh install.sh out        takes it out again
 sh install.sh ask        only makes each agent call
 ```
 
-Run it where the agents run. It needs Python 3.11 or newer, and `UTEKE_TOKEN` and `UTEKE_READ_ONLY_TOKEN` in the environment, set
-for good and for all programs of the user (on Windows `setx UTEKE_TOKEN <secret>`; what is running already does not see it).
+Run it where the agents run. It needs Python 3.11 or newer, and `TABULA_TOKEN` and `TABULA_READ_ONLY_TOKEN` in the environment, set
+for good and for all programs of the user (on Windows `setx TABULA_TOKEN <secret>`; what is running already does not see it).
 Claude Code gets the first, Codex and Antigravity the second. Antigravity takes no variable, so its own settings hold the token.
 The name the server has in the agents, its address and the two variables stand once, at the top of `install.sh`.
 
@@ -62,17 +62,17 @@ When this server takes the place of another, `sh install.sh put <name of that on
 
 ## Backup
 
-- **Daily:** the systemd timer `uteke-backup@<user>.timer` fires at 13:15 host time and starts `uteke-backup@<user>.service`, which runs `backup.sh` as `<user>` (a member of the docker group), after `docker.service`. `Persistent=true` starts a missed run as soon as the host next starts.
-  - **Install:** copy both files of `systemd/` into `/etc/systemd/system/`, write `/etc/uteke/backup.env` with `UTEKE_DEPLOY=<this folder of a checkout>` and `UTEKE_BACKUP_FOLDER=<an existing folder for the host copy>`, then `systemctl daemon-reload && systemctl enable --now uteke-backup@<user>.timer`.
-  - **Run one now:** `systemctl start uteke-backup@<user>.service`.
-- **How:** an SQLite online-backup snapshot while the server keeps running (never a raw copy of the WAL files); `uteke_backup.py` writes every table whole to `uteke-<UTC>.ndjson`, with `.ndjson.sha256` and `.count` beside it.
-- **Two copies:** first into the volume `memstore-uteke-backups`, then streamed by tar to `UTEKE_BACKUP_FOLDER`, where its sha256 is checked. Keep that folder on a different disk from Docker's storage, so each copy survives the loss of the other.
-- **Verified on every run:** the host copy is restored into the throwaway volume `memstore-uteke-verify-data`, and every table hash is compared with the manifest. A throwaway server of the live image then starts on it with no network; it must count the living memories right, find one by its own text and still read one that is gone. Then it is removed.
-- **Log:** `UTEKE_BACKUP_FOLDER/backup.log`; every run ends with an `OK` or `FAILED` line.
+- **Daily:** the systemd timer `tabula-backup@<user>.timer` fires at 13:15 host time and starts `tabula-backup@<user>.service`, which runs `backup.sh` as `<user>` (a member of the docker group), after `docker.service`. `Persistent=true` starts a missed run as soon as the host next starts.
+  - **Install:** copy both files of `systemd/` into `/etc/systemd/system/`, write `/etc/tabula/backup.env` with `TABULA_DEPLOY=<this folder of a checkout>` and `TABULA_BACKUP_FOLDER=<an existing folder for the host copy>`, then `systemctl daemon-reload && systemctl enable --now tabula-backup@<user>.timer`.
+  - **Run one now:** `systemctl start tabula-backup@<user>.service`.
+- **How:** an SQLite online-backup snapshot while the server keeps running (never a raw copy of the WAL files); `tabula_backup.py` writes every table whole to `tabula-<UTC>.ndjson`, with `.ndjson.sha256` and `.count` beside it.
+- **Two copies:** first into the volume `tabula-backups`, then streamed by tar to `TABULA_BACKUP_FOLDER`, where its sha256 is checked. Keep that folder on a different disk from Docker's storage, so each copy survives the loss of the other.
+- **Verified on every run:** the host copy is restored into the throwaway volume `tabula-verify-data`, and every table hash is compared with the manifest. A throwaway server of the live image then starts on it with no network; it must count the living memories right, find one by its own text and still read one that is gone. Then it is removed.
+- **Log:** `TABULA_BACKUP_FOLDER/backup.log`; every run ends with an `OK` or `FAILED` line.
 - **Retention:** at most the 10 newest verified backups (`KEEP` in `retention.sh`), in both copies, after each run whose own backup passed.
   - A recorded backup that never passed its verification does not count as one of the ten and goes too.
   - Only names recorded as `written` in `backups.manifest` (append-only, tab-separated: `<stamp> written|verified|deleted <name>`) can be deleted, each by its exact path with `rm -f --`, then a `deleted` line is appended. Never a glob or a folder.
-- **Another store with every backup:** when `UTEKE_BACKUP_SECOND` is set in `/etc/uteke/backup.env`, `backup.sh` ends by running it with `sh -c`, whether or not the first backup passed. It writes to the same log, which gets a line `second command OK` or `second command FAILED`. If it fails, the first backup still stands and the service ends as failed.
+- **Another store with every backup:** when `TABULA_BACKUP_SECOND` is set in `/etc/tabula/backup.env`, `backup.sh` ends by running it with `sh -c`, whether or not the first backup passed. It writes to the same log, which gets a line `second command OK` or `second command FAILED`. If it fails, the first backup still stands and the service ends as failed.
   - `beads_backup.sh` is such a command for a beads store with an embedded Dolt database. Each snapshot is a folder `beads-<UTC>/`: `dolt/` is a whole Dolt backup made by `bd backup sync`, with settings, key-value entries and history, beside bd's `config.yaml` and `metadata.json`. Before it counts, it is restored as a store of its own, `dolt fsck` reads every piece of it, and its issues, settings and last commit are compared with the live store's. The same retention applies, by the folder's own `backups.manifest`.
   - With `BEADS_CLEAN_UP` set, it then cleans up the live store; a failed snapshot or check means no clean-up. `collect` frees unused space with `bd gc --skip-decay --full` and keeps the history. `flatten` also squashes the whole history into one commit with `bd flatten`, so that the snapshots are the only history. Plain `bd gc` deletes closed issues: never leave out `--skip-decay`.
   - Other bd commands wait while a snapshot or a clean-up runs. Measured on a store of 3,450 issues and 18,385 commits: a snapshot held them for 27 to 35 s while the store was 1.3 GB, 665 MB of it journal; `flatten` took 2 s and left 49 MB, and a snapshot then held them for less than 1 s. A restore of that size takes about a second.
@@ -80,7 +80,7 @@ When this server takes the place of another, `sh install.sh put <name of that on
   - The settings:
 
     ```sh
-    UTEKE_BACKUP_SECOND=sh "$UTEKE_DEPLOY/beads_backup.sh" <.beads folder> <existing folder for the snapshots> <existing folder to check them in>
+    TABULA_BACKUP_SECOND=sh "$TABULA_DEPLOY/beads_backup.sh" <.beads folder> <existing folder for the snapshots> <existing folder to check them in>
     BD=<bd program>
     DOLT=<dolt program, at least as new as the Dolt inside bd>
     BEADS_CLEAN_UP=<collect or flatten, or leave it out: no clean-up>
@@ -88,14 +88,14 @@ When this server takes the place of another, `sh install.sh put <name of that on
     ```
   - Never run the `dolt` program on a live store: on Windows, bd commands that start while it has the store open fail instead of waiting.
   - Restoring one: see [A beads store](#a-beads-store) below.
-- **Compare with live:** `uteke_backup.py digest /data/uteke.db live > d.json`, then `uteke_backup_compare.py <backup>.ndjson d.json`.
+- **Compare with live:** `tabula_backup.py digest /data/tabula.db live > d.json`, then `tabula_backup_compare.py <backup>.ndjson d.json`.
 
 ## Restore
 
-1. `UTEKE_BACKUP_FOLDER=<backups folder> sh restore.sh folder|volume uteke-<UTC> <new volume>` rebuilds the store in a new volume.
-   - `folder` reads the host copy and `volume` reads `memstore-uteke-backups`. Either way the sha256 is checked first.
+1. `TABULA_BACKUP_FOLDER=<backups folder> sh restore.sh folder|volume tabula-<UTC> <new volume>` rebuilds the store in a new volume.
+   - `folder` reads the host copy and `volume` reads `tabula-backups`. Either way the sha256 is checked first.
    - The script refuses an existing volume or store, rebuilds the word index, and checks every table hash against the manifest.
-2. To make it the live store: stop and rename the old container (`docker stop memstore-uteke-live && docker rename memstore-uteke-live memstore-uteke-live-old`), point `run_live.sh` at the new volume, and start it with `run_live.sh`.
+2. To make it the live store: stop and rename the old container (`docker stop tabula && docker rename tabula tabula-old`), point `run_live.sh` at the new volume, and start it with `run_live.sh`.
 
 ### A beads store
 

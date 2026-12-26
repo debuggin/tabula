@@ -1,6 +1,6 @@
 """Which backup files retention may delete, from a backup folder's manifest only.
 
-  python3 uteke_retention.py MANIFEST KEEP
+  python3 tabula_retention.py MANIFEST KEEP
 
 The manifest (backups.manifest, tab-separated, append-only) is written by the script that makes
 the backups:

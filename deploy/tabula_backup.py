@@ -1,14 +1,14 @@
-"""Consistent full backup and restore of the Uteke store (/data/uteke.db), run in a
+"""Consistent full backup and restore of the Tabula store (/data/tabula.db), run in a
 python:3.13-slim container next to the live server (backup.sh does that).
 
-  python uteke_backup.py backup  /data/uteke.db /out/uteke-<stamp>
-  python uteke_backup.py restore /in/uteke-<stamp>.ndjson /restore/uteke.db
-  python uteke_backup.py digest  <db>
+  python tabula_backup.py backup  /data/tabula.db /out/tabula-<stamp>
+  python tabula_backup.py restore /in/tabula-<stamp>.ndjson /restore/tabula.db
+  python tabula_backup.py digest  <db>
 
 Why this way: the SQLite online backup API gives a transactionally consistent snapshot of the live WAL database while the
 server keeps running (never a raw file copy). The snapshot is then dumped table by table.
 
-NDJSON layout: line 1 is the manifest {"uteke_backup": {...}}: format, time, sqlite version, layout (the user_version),
+NDJSON layout: line 1 is the manifest {"tabula_backup": {...}}: format, time, sqlite version, layout (the user_version),
 the schema statements in sqlite_master order, the columns and the row count and sha256 of
 every dumped table. Each later line is one row: {"t": table, "r": [values]}; a BLOB is
 {"$b64": ...}. Every ordinary table is dumped whole (memories with their vectors, those that are gone too,
@@ -89,7 +89,7 @@ def backup(src_path, prefix):
         manifest["columns"][t] = [c[1] for c in snap.execute(f'PRAGMA table_info("{t}")')]
     ndjson = prefix + ".ndjson"
     with open(ndjson + ".part", "w", encoding="utf-8", newline="\n") as out:
-        out.write(json.dumps({"uteke_backup": manifest}, ensure_ascii=False) + "\n")
+        out.write(json.dumps({"tabula_backup": manifest}, ensure_ascii=False) + "\n")
         for t in tables:
             for r in snap.execute(f'SELECT * FROM "{t}"'):
                 out.write('{"t":' + json.dumps(t) + ',"r":' + row_line(r) + "}\n")
@@ -113,7 +113,7 @@ def restore(ndjson, dst_path):
     if os.path.exists(dst_path):
         sys.exit(f"{dst_path} exists; restore writes only a new database")
     with open(ndjson, encoding="utf-8") as f:
-        manifest = json.loads(f.readline())["uteke_backup"]
+        manifest = json.loads(f.readline())["tabula_backup"]
         if manifest["format"] != FORMAT:
             sys.exit(f"unknown backup format {manifest['format']}")
         db = sqlite3.connect(dst_path)

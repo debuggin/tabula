@@ -1169,6 +1169,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
 
 [[package]]
+name = "tabula"
+version = "1.0.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "ort",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "tokenizers",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1326,21 +1341,6 @@ name = "unicode_categories"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39ec24b3121d976906ece63c9daad25b85969647682eee313cb5779fdd69e14e"
-
-[[package]]
-name = "uteke"
-version = "1.0.0"
-dependencies = [
- "axum",
- "chrono",
- "ort",
- "rusqlite",
- "serde_json",
- "sha2",
- "tokenizers",
- "tokio",
- "uuid",
-]
 
 [[package]]
 name = "uuid"

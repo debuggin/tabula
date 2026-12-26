@@ -1,11 +1,11 @@
 """Compare a backup's manifest (per-table rows and sha256) with a digest of a database.
-  python uteke_backup_compare.py BACKUP.ndjson DIGEST.json   (DIGEST from `uteke_backup.py digest`)"""
+  python tabula_backup_compare.py BACKUP.ndjson DIGEST.json   (DIGEST from `tabula_backup.py digest`)"""
 
 import json
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as f:
-    manifest = json.loads(f.readline())["uteke_backup"]
+    manifest = json.loads(f.readline())["tabula_backup"]
 with open(sys.argv[2], encoding="utf-8") as f:
     live = json.load(f)
 diff = {t: (manifest["tables"].get(t), live["tables"].get(t))
