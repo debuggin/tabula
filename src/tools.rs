@@ -33,7 +33,6 @@ pub struct Tools {
 pub fn descriptions() -> Vec<Value> {
     let id = json!({"type": "string", "description": "The memory's id"});
     let project = |what: &str| json!({"type": "string", "description": what});
-    let pinned = json!({"type": "boolean", "description": "Marks a memory that matters all the time; list can show only these"});
     let global = |what: &str| json!({"type": "boolean", "description": what});
     let replaces = json!({"type": "array", "items": {"type": "string"}, "description": "The ids of the memories it takes the place of"});
     let source = json!({"type": "string", "description": "Where it comes from: who said it, when, in which session or file"});
@@ -69,7 +68,7 @@ pub fn descriptions() -> Vec<Value> {
         ),
         tool(
             "remember",
-            "Saves a memory: one thing in one memory, its first line saying it plainly. When it takes the place of memories there are, name them in replaces: they are no longer found, stay in the history, and their place, pin and links pass to the new one. The answer names memories that are very near it.",
+            "Saves a memory: one thing in one memory, its first line saying it plainly. When it takes the place of memories there are, name them in replaces: they are no longer found, stay in the history, and their place and links pass to the new one. The answer names memories that are very near it.",
             json!({
                 "text": {"type": "string"},
                 "replaces": replaces,
@@ -77,7 +76,6 @@ pub fn descriptions() -> Vec<Value> {
                 "source": source,
                 "global": global("true: it holds in every project, not only in yours"),
                 "project": project("The project it belongs to. Without it, it goes where the memories nearest to it are, and the answer says so when that is not your project"),
-                "pinned": pinned,
             }),
             &["text"],
         ),
@@ -92,7 +90,6 @@ pub fn descriptions() -> Vec<Value> {
                 "source": source,
                 "global": global("true: it now holds in every project; false: only in one, yours unless project names another"),
                 "project": project("Move it to this project"),
-                "pinned": pinned,
             }),
             &["id"],
         ),
@@ -114,7 +111,6 @@ pub fn descriptions() -> Vec<Value> {
             json!({
                 "project": project("What is seen from this project; without it from your own, or all when your settings name none"),
                 "global": global("true: only the global ones; false: only the others"),
-                "pinned": {"type": "boolean", "description": "Only the pinned ones, or only the others"},
                 "offset": {"type": "integer", "minimum": 0, "description": "How many to pass over (0)"},
                 "limit": {"type": "integer", "minimum": 1, "description": "The most to show (100)"},
             }),
@@ -275,7 +271,7 @@ impl Tools {
         let text = given.needed("text")?;
         let replaces = given.texts("replaces")?;
         let (reason, source) = (given.text("reason")?, given.text("source")?);
-        let (global, project, pinned) = (given.flag("global")?, given.text("project")?, given.flag("pinned")?);
+        let (global, project) = (given.flag("global")?, given.text("project")?);
         given.done()?;
         if reason.is_some() && replaces.is_empty() {
             return Err("reason says why memories are replaced: name them in replaces".into());
@@ -294,7 +290,6 @@ impl Tools {
                     embedding: &embedding,
                     place,
                     own_project: own_project.as_deref(),
-                    pinned,
                     source: source.as_deref(),
                     replaces: &replaces,
                     reason: reason.as_deref(),
@@ -326,7 +321,7 @@ impl Tools {
         let id = given.needed("id")?;
         let (text, reason, source) = (given.text("text")?, given.text("reason")?, given.text("source")?);
         let replaces = given.texts("replaces")?;
-        let (global, project, pinned) = (given.flag("global")?, given.text("project")?, given.flag("pinned")?);
+        let (global, project) = (given.flag("global")?, given.text("project")?);
         given.done()?;
         let text = match text {
             Some(text) => {
@@ -347,7 +342,6 @@ impl Tools {
                     &Change {
                         text: text.as_ref().map(|(text, vector)| (text.as_str(), vector.as_slice())),
                         place,
-                        pinned,
                         source: source.as_deref(),
                         replaces: &replaces,
                         reason: reason.as_deref(),
@@ -383,14 +377,14 @@ impl Tools {
     }
 
     async fn list(&self, mut given: Arguments, own: Option<String>, most: usize) -> Result<String, String> {
-        let (project, global, pinned) = (given.text("project")?, given.flag("global")?, given.flag("pinned")?);
+        let (project, global) = (given.text("project")?, given.flag("global")?);
         let (offset, limit) = (given.number("offset", 0)?.unwrap_or(0), given.number("limit", 1)?.unwrap_or(100));
         given.done()?;
         self.store
             .with(move |store| {
                 let mut answer = Vec::new();
                 let project = view(store, project, own.as_deref(), &mut answer)?;
-                let (page, total) = store.list(project.as_deref(), global, pinned, offset, limit)?;
+                let (page, total) = store.list(project.as_deref(), global, offset, limit)?;
                 Ok(listed(&answer, page, offset, total, most))
             })
             .await
@@ -538,9 +532,6 @@ fn place(memory: &Memory) -> &str {
 /// `<id> <place>`, and what else sets the memory apart.
 fn head(memory: &Memory) -> String {
     let mut head = format!("{} {}", memory.id, place(memory));
-    if memory.pinned {
-        head.push_str(" pinned");
-    }
     if let Some(at) = &memory.gone_at {
         head.push_str(&format!(" gone since {at}"));
     }
@@ -584,7 +575,7 @@ mod tests {
         let mut store = Store::open(std::path::Path::new(":memory:")).unwrap();
         let mut save = |text, n, place| {
             let (embedding, place) = (&along(n), Some(place));
-            let new = New { text, embedding, place, own_project: None, pinned: None, source: None, replaces: &[], reason: None };
+            let new = New { text, embedding, place, own_project: None, source: None, replaces: &[], reason: None };
             store.remember(&new).unwrap().id
         };
         let rule = save("Every lamp is green.", 1, Place::Global);
@@ -617,7 +608,6 @@ mod tests {
                 embedding: &embedding,
                 place: Some(if i % 3 == 0 { Place::Global } else { Place::Project("alpha") }),
                 own_project: None,
-                pinned: None,
                 source: None,
                 replaces: &[],
                 reason: None,
@@ -683,7 +673,7 @@ mod tests {
         for most in [39_000, 10_000] {
             let (mut offset, mut seen) = (0, Vec::new());
             while offset < texts.len() {
-                let (page, total) = store.list(None, None, None, offset, 100).unwrap();
+                let (page, total) = store.list(None, None, offset, 100).unwrap();
                 let answer = listed(&[], page, offset, total, most);
                 assert!(fence(&answer).len() <= most);
                 let ids = answer.lines().filter(|l| l.contains(" | ")).filter_map(|l| l.split(' ').next());
@@ -695,7 +685,7 @@ mod tests {
             }
             assert!(seen.iter().collect::<std::collections::HashSet<_>>().len() == 1503 && seen.len() == 1503);
         }
-        let (page, total) = store.list(None, None, None, 0, 5).unwrap();
+        let (page, total) = store.list(None, None, 0, 5).unwrap();
         assert!(listed(&[], page, 0, total, 10).starts_with("1503 memories, here 1 from offset 0\n"), "a page is never empty");
     }
 
@@ -744,7 +734,6 @@ mod tests {
                     embedding: &embedding,
                     place: Some(place),
                     own_project: None,
-                    pinned: None,
                     source: None,
                     replaces: &[],
                     reason: None,

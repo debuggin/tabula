@@ -17,7 +17,6 @@ CREATE TABLE memories (
     long_id TEXT NOT NULL UNIQUE CHECK (length(long_id) = 32 AND long_id GLOB '74*' AND long_id NOT GLOB '*[^0-9a-f]*'),
     project INTEGER REFERENCES projects(n), -- without one it is global
     text TEXT NOT NULL CHECK (text <> ''),
-    pinned INTEGER NOT NULL CHECK (pinned IN (0, 1)),
     source TEXT CHECK (source <> ''),
     created_at TEXT NOT NULL CHECK (created_at GLOB '????-??-??T*+00:00'),
     gone_at TEXT CHECK (gone_at GLOB '????-??-??T*+00:00'),
@@ -26,13 +25,13 @@ CREATE TABLE memories (
     CHECK (way = 0 OR length(embedding) = 3072)
 ) STRICT;
 -- All that can be found, the newest first, and how many there are.
-CREATE INDEX memories_living ON memories(gone_at, created_at, n, project, pinned);
+CREATE INDEX memories_living ON memories(gone_at, created_at, n, project);
 -- Whether a memory is in a project.
 CREATE INDEX memories_project ON memories(project);
 
 -- A memory as everything that reads one takes it.
 CREATE VIEW memories_shown AS
-    SELECT m.n, m.id, p.name AS project, m.text, m.pinned, m.source, m.created_at, m.gone_at
+    SELECT m.n, m.id, p.name AS project, m.text, m.source, m.created_at, m.gone_at
     FROM memories m LEFT JOIN projects p ON p.n = m.project;
 
 -- Two memories that belong together, each pair once.

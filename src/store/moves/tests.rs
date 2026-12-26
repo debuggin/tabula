@@ -145,16 +145,16 @@ fn a_step_that_would_lose_something_leaves_the_store_as_it_is() {
     let before = (as_it_was(&old), made(&old));
     drop(old);
     let (same, with_size) = (NOW.schema.to_string(), schema());
-    let (pinned, unpinned) = ("pinned INTEGER NOT NULL CHECK (pinned IN (0, 1)),", ", project, pinned)");
-    assert!(same.contains(pinned) && same.contains(unpinned) && same.contains("m.pinned, "));
-    let without = same.replace(pinned, "").replace(unpinned, ", project)").replace("m.pinned, ", "");
+    let source = "source TEXT CHECK (source <> ''),";
+    assert!(same.contains(source) && same.contains("m.source, "));
+    let without = same.replace(source, "").replace("m.source, ", "");
     for (sql, schema, why) in [
         ("DELETE FROM moved.links", &same, "'links' has 0 rows and had"),
         ("UPDATE moved.memories SET text = 'x' WHERE n = 1", &same, "1 rows of 'memories' are not as they were"),
         ("UPDATE moved.memories SET embedding = zeroblob(3072) WHERE n = 1", &same, "1 rows of 'memories' are not as they were"),
-        ("ALTER TABLE moved.memories DROP COLUMN pinned", &without, "the column 'pinned' of 'memories' would be lost"),
+        ("ALTER TABLE moved.memories DROP COLUMN source", &without, "the column 'source' of 'memories' would be lost"),
         ("ALTER TABLE moved.links RENAME TO pairs", &same, "no place for 'pairs'"),
-        ("", &without, "no column named pinned"),
+        ("", &without, "no column named source"),
         ("", &with_size, "NOT NULL constraint failed: memories.size"),
         ("no SQL", &same, "syntax error"),
     ] {

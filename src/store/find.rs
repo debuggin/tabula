@@ -55,7 +55,6 @@ mod tests {
                 embedding: &[0.0; 768],
                 place: Some(Place::Global),
                 own_project: None,
-                pinned: None,
                 source: None,
                 replaces: &[],
                 reason: None,
@@ -89,8 +88,8 @@ mod tests {
         let (mut store, ids) = store_with(1);
         store.forget(&ids[0], "why").unwrap();
         // Another memory can't have it, and it still leads to the one that is gone.
-        let sql = "INSERT INTO memories (id, long_id, text, pinned, created_at, way, embedding)
-             SELECT id, '74' || lower(hex(randomblob(15))), 'x', 0, created_at, 0, x'' FROM memories";
+        let sql = "INSERT INTO memories (id, long_id, text, created_at, way, embedding)
+             SELECT id, '74' || lower(hex(randomblob(15))), 'x', created_at, 0, x'' FROM memories";
         let told = store.db.execute(sql, []).unwrap_err().to_string();
         assert!(told.contains("memories.id"), "{told}");
         assert!(store.read(&ids[0]).unwrap().0.gone_at.is_some());

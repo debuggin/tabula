@@ -30,7 +30,6 @@ pub struct Memory {
     /// None: it is global.
     pub project: Option<String>,
     pub text: String,
-    pub pinned: bool,
     pub source: Option<String>,
     pub created_at: String,
     pub gone_at: Option<String>,
@@ -77,7 +76,6 @@ pub struct New<'a> {
     pub place: Option<Place<'a>>,
     /// The caller's own project, for a memory that says no place and replaces none.
     pub own_project: Option<&'a str>,
-    pub pinned: Option<bool>,
     pub source: Option<&'a str>,
     pub replaces: &'a [String],
     pub reason: Option<&'a str>,
@@ -87,7 +85,6 @@ pub struct Change<'a> {
     /// The new text with its vector.
     pub text: Option<(&'a str, &'a [f32])>,
     pub place: Option<Place<'a>>,
-    pub pinned: Option<bool>,
     pub source: Option<&'a str>,
     pub replaces: &'a [String],
     pub reason: Option<&'a str>,
@@ -150,10 +147,9 @@ fn memory(row: &Row) -> rusqlite::Result<Memory> {
         id: row.get(1)?,
         project: row.get(2)?,
         text: row.get(3)?,
-        pinned: row.get(4)?,
-        source: row.get(5)?,
-        created_at: row.get(6)?,
-        gone_at: row.get(7)?,
+        source: row.get(4)?,
+        created_at: row.get(5)?,
+        gone_at: row.get(6)?,
     })
 }
 
@@ -444,40 +440,32 @@ impl Store {
     }
 
     /// One page of the memories seen from `project`, the newest first, and how many there are in all.
-    pub fn list(
-        &self,
-        project: Option<&str>,
-        global: Option<bool>,
-        pinned: Option<bool>,
-        offset: usize,
-        limit: usize,
-    ) -> Result<(Vec<Memory>, usize), String> {
+    pub fn list(&self, project: Option<&str>, global: Option<bool>, offset: usize, limit: usize) -> Result<(Vec<Memory>, usize), String> {
         let (all, project) = self.seen(project)?;
-        let which = format!("{SEEN} AND (?3 IS NULL OR (m.project IS NULL) = ?3) AND (?4 IS NULL OR m.pinned = ?4)");
+        let which = format!("{SEEN} AND (?3 IS NULL OR (m.project IS NULL) = ?3)");
         let count = format!("SELECT count(*) FROM memories m WHERE {which}");
-        let total: i64 = one(&self.db, &count, params![all, project, global, pinned], |r| r.get(0))?;
+        let total: i64 = one(&self.db, &count, params![all, project, global], |r| r.get(0))?;
         // The page is found in the index alone, and only what stands on it is read.
         let page = format!(
-            "SELECT s.* FROM (SELECT m.n, m.created_at FROM memories m WHERE {which} ORDER BY m.created_at DESC, m.n DESC LIMIT ?5 OFFSET ?6) p
+            "SELECT s.* FROM (SELECT m.n, m.created_at FROM memories m WHERE {which} ORDER BY m.created_at DESC, m.n DESC LIMIT ?4 OFFSET ?5) p
              CROSS JOIN memories_shown s ON s.n = p.n ORDER BY p.created_at DESC, p.n DESC"
         );
-        let page = rows(&self.db, &page, params![all, project, global, pinned, limit as i64, offset as i64], memory)?;
+        let page = rows(&self.db, &page, params![all, project, global, limit as i64, offset as i64], memory)?;
         Ok((page, total as usize))
     }
 
-    /// Stores a memory. It takes over the place, the pin and the links of those it replaces, and these are gone.
+    /// Stores a memory. It takes over the place and the links of those it replaces, and these are gone.
     pub fn remember(&mut self, new: &New) -> Result<Memory, String> {
         self.write(|db, changed| {
             let old = new.replaces.iter().map(|id| living(db, id)).collect::<Result<Vec<_>, _>>()?;
             let place = common_place(new.place, old.iter())?
                 .or(new.own_project.map(Place::Project))
                 .ok_or("no project: give one, or global: true, or name your own in the Project header of the MCP settings")?;
-            let pinned = new.pinned.unwrap_or_else(|| old.iter().any(|m| m.pinned));
             let (id, long_id) = ids::new_ids(db, LETTER, "memories").map_err(failed)?;
-            let sql = "INSERT INTO memories (id, long_id, project, text, pinned, source, created_at, way, embedding)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
+            let sql = "INSERT INTO memories (id, long_id, project, text, source, created_at, way, embedding)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
             let project = place_number(db, place)?;
-            run(db, sql, params![id, long_id, project, new.text, pinned, new.source, now(), WAY, blob(new.embedding)])?;
+            run(db, sql, params![id, long_id, project, new.text, new.source, now(), WAY, blob(new.embedding)])?;
             let n = db.last_insert_rowid();
             take_place(db, n, &old, new.reason)?;
             changed.extend(old.iter().map(|m| m.n).chain([n]));
@@ -494,7 +482,6 @@ impl Store {
             let old = living(db, id)?;
             let replaced = change.replaces.iter().map(|id| living(db, id)).collect::<Result<Vec<_>, _>>()?;
             let place = common_place(change.place, replaced.iter().chain([&old]))?;
-            let pinned = change.pinned.or_else(|| replaced.iter().any(|m| m.pinned).then_some(true));
             let mut what = Vec::new();
             if let Some((text, embedding)) = change.text {
                 if text == old.text {
@@ -507,10 +494,6 @@ impl Store {
                 run(db, "UPDATE memories SET project = ?2 WHERE n = ?1", params![old.n, place_number(db, place)?])?;
                 let name = |p: Place| p.project().map_or("global".to_string(), |name| format!("project {name}"));
                 what.push(format!("{} to {}", name(Place::of(&old)), name(place)));
-            }
-            if let Some(pinned) = pinned.filter(|p| *p != old.pinned) {
-                run(db, "UPDATE memories SET pinned = ?2 WHERE n = ?1", params![old.n, pinned])?;
-                what.push(if pinned { "pinned" } else { "no longer pinned" }.to_string());
             }
             if let Some(source) = change.source.filter(|s| old.source.as_deref() != Some(s)) {
                 run(db, "UPDATE memories SET source = ?2 WHERE n = ?1", params![old.n, source])?;

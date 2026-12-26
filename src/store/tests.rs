@@ -32,7 +32,7 @@ fn along(n: usize) -> Vec<f32> {
 
 fn new<'a>(text: &'a str, embedding: &'a [f32], project: Option<&'a str>, replaces: &'a [String]) -> New<'a> {
     let place = Some(project.map_or(Place::Global, Place::Project));
-    New { text, embedding, place, own_project: None, pinned: None, source: Some("a test"), replaces, reason: None }
+    New { text, embedding, place, own_project: None, source: Some("a test"), replaces, reason: None }
 }
 
 /// A store after everything was done and asked that the tools do and ask.
@@ -50,7 +50,6 @@ pub(super) fn asked() -> Store {
     let change = Change {
         text: Some(("a white lamp", &vector)),
         place: Some(Place::Project("gamma")),
-        pinned: Some(true),
         source: Some("another"),
         replaces: std::slice::from_ref(&three),
         reason: Some("why"),
@@ -66,7 +65,7 @@ pub(super) fn asked() -> Store {
     // The only memory of beta has moved to gamma.
     assert_eq!(store.projects().unwrap(), ["alpha", "gamma"]);
     for project in [None, Some("gamma")] {
-        assert_eq!(store.list(project, None, Some(true), 0, 10).unwrap().1, 1);
+        assert_eq!(store.list(project, None, 0, 10).unwrap().1, 1);
         assert_eq!(store.by_words("white lamp", project, 10).unwrap().len(), 1);
         let hits = store.by_meaning(&vector, project, 10).unwrap();
         assert_eq!(hits.iter().map(|hit| &hit.memory.id).collect::<Vec<_>>(), [&four]);
@@ -75,7 +74,7 @@ pub(super) fn asked() -> Store {
         store.remember(&new("filler", &along(9), Some("omega"), &[])).unwrap();
     }
     assert_eq!(store.nearest_project(&along(1), Some("omega")).unwrap().unwrap(), "omega");
-    for memory in store.list(None, None, Some(false), 0, NEAREST).unwrap().0 {
+    for memory in store.list(None, None, 0, NEAREST).unwrap().0 {
         store.forget(&memory.id, "only to be asked").unwrap();
     }
     store
@@ -130,7 +129,7 @@ fn every_question_finds_its_rows_by_an_index() {
         }
     }
     assert_eq!(whole, Vec::<String>::new());
-    let list = "EXPLAIN QUERY PLAN SELECT count(*) FROM memories WHERE gone_at IS NULL AND (project IS NULL OR project = 1) AND pinned = 1";
+    let list = "EXPLAIN QUERY PLAN SELECT count(*) FROM memories WHERE gone_at IS NULL AND (project IS NULL OR project = 1)";
     let list = rows(&store.db, list, [], |r| r.get::<_, String>(3)).unwrap();
     assert_eq!(list, ["SEARCH memories USING COVERING INDEX memories_living (gone_at=?)"]);
     let there = BTreeSet::from_iter(texts(&store.db, "SELECT name FROM sqlite_schema WHERE type = 'index'"));
@@ -148,33 +147,32 @@ fn the_tables_refuse_what_cannot_be() {
         assert!(told.contains("constraint failed") || told.contains("cannot store"), "{what}: {told}");
     };
     let time = "'2026-01-01T00:00:00+00:00'";
-    let with_long = |id: &str, long_id: &str, project: &str, text: &str, pinned: &str, source: &str, at: &str, way: &str| {
+    let with_long = |id: &str, long_id: &str, project: &str, text: &str, source: &str, at: &str, way: &str| {
         format!(
-            "INSERT INTO memories (id, long_id, project, text, pinned, source, created_at, way, embedding)
-             VALUES ({id}, {long_id}, {project}, {text}, {pinned}, {source}, {at}, {way}, x'00')"
+            "INSERT INTO memories (id, long_id, project, text, source, created_at, way, embedding)
+             VALUES ({id}, {long_id}, {project}, {text}, {source}, {at}, {way}, x'00')"
         )
     };
-    let memory = |id: &str, project: &str, text: &str, pinned: &str, source: &str, at: &str, way: &str| {
-        with_long(id, "'74' || lower(hex(randomblob(15)))", project, text, pinned, source, at, way)
+    let memory = |id: &str, project: &str, text: &str, source: &str, at: &str, way: &str| {
+        with_long(id, "'74' || lower(hex(randomblob(15)))", project, text, source, at, way)
     };
-    store.db.execute(&memory("'t-22222'", "NULL", "'t'", "0", "NULL", time, "0"), []).expect("one whose vector is still to be made");
+    store.db.execute(&memory("'t-22222'", "NULL", "'t'", "NULL", time, "0"), []).expect("one whose vector is still to be made");
     refused("a project without a name", "INSERT INTO projects (name) VALUES ('')");
     refused("a project twice", "INSERT INTO projects (name) VALUES ('alpha')");
-    refused("an id twice", &memory("'t-22222'", "NULL", "'t'", "0", "NULL", time, "0"));
-    refused("an id of another kind", &memory("'p-22222'", "NULL", "'t'", "0", "NULL", time, "0"));
-    refused("an id with a sign that is not drawn", &memory("'t-2222l'", "NULL", "'t'", "0", "NULL", time, "0"));
-    refused("a long id that is too short", &with_long("'t-22223'", "'74'", "NULL", "'t'", "0", "NULL", time, "0"));
+    refused("an id twice", &memory("'t-22222'", "NULL", "'t'", "NULL", time, "0"));
+    refused("an id of another kind", &memory("'p-22222'", "NULL", "'t'", "NULL", time, "0"));
+    refused("an id with a sign that is not drawn", &memory("'t-2222l'", "NULL", "'t'", "NULL", time, "0"));
+    refused("a long id that is too short", &with_long("'t-22223'", "'74'", "NULL", "'t'", "NULL", time, "0"));
     let task = "'70' || lower(hex(randomblob(15)))";
-    refused("a long id of another tool", &with_long("'t-22223'", task, "NULL", "'t'", "0", "NULL", time, "0"));
+    refused("a long id of another tool", &with_long("'t-22223'", task, "NULL", "'t'", "NULL", time, "0"));
     let long = "(SELECT long_id FROM memories WHERE n = 1)";
-    refused("a long id twice", &with_long("'t-22223'", long, "NULL", "'t'", "0", "NULL", time, "0"));
-    refused("an id that is too short", &memory("'t-2222'", "NULL", "'t'", "0", "NULL", time, "0"));
-    refused("a project that is not there", &memory("'t-22223'", "99", "'t'", "0", "NULL", time, "0"));
-    refused("an empty text", &memory("'t-22223'", "NULL", "''", "0", "NULL", time, "0"));
-    refused("half a pin", &memory("'t-22223'", "NULL", "'t'", "2", "NULL", time, "0"));
-    refused("an empty source", &memory("'t-22223'", "NULL", "'t'", "0", "''", time, "0"));
-    refused("a time of another zone", &memory("'t-22223'", "NULL", "'t'", "0", "NULL", "'2026-01-01T00:00:00+02:00'", "0"));
-    refused("a vector that is too short", &memory("'t-22223'", "NULL", "'t'", "0", "NULL", time, "1"));
+    refused("a long id twice", &with_long("'t-22223'", long, "NULL", "'t'", "NULL", time, "0"));
+    refused("an id that is too short", &memory("'t-2222'", "NULL", "'t'", "NULL", time, "0"));
+    refused("a project that is not there", &memory("'t-22223'", "99", "'t'", "NULL", time, "0"));
+    refused("an empty text", &memory("'t-22223'", "NULL", "''", "NULL", time, "0"));
+    refused("an empty source", &memory("'t-22223'", "NULL", "'t'", "''", time, "0"));
+    refused("a time of another zone", &memory("'t-22223'", "NULL", "'t'", "NULL", "'2026-01-01T00:00:00+02:00'", "0"));
+    refused("a vector that is too short", &memory("'t-22223'", "NULL", "'t'", "NULL", time, "1"));
     refused("gone at no time", "UPDATE memories SET gone_at = 'yesterday'");
     let link = |a: i64, b: i64, at: &str| format!("INSERT INTO links (a, b, created_at) VALUES ({a}, {b}, {at})");
     refused("a link to itself", &link(1, 1, time));
@@ -205,7 +203,7 @@ fn a_change_that_fails_leaves_everything_as_it_was() {
     let mut store = asked();
     let found = |store: &Store| store.found.iter().map(|(n, f)| (*n, f.project, f.vector.clone())).collect::<Vec<_>>();
     let before = (found(&store), texts(&store.db, "SELECT id || ifnull(gone_at, '') FROM memories"), store.projects().unwrap());
-    let four = store.list(None, None, None, 0, 1).unwrap().0.remove(0).id;
+    let four = store.list(None, None, 0, 1).unwrap().0.remove(0).id;
     // It fails at the vector, after the project was made and with a memory to replace.
     store.remember(&new("a short one", &[1.0], Some("delta"), &[four])).err().expect("too short");
     assert_eq!((found(&store), texts(&store.db, "SELECT id || ifnull(gone_at, '') FROM memories"), store.projects().unwrap()), before);
