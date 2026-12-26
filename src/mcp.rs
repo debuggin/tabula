@@ -19,7 +19,7 @@ pub struct Caller<'a> {
 }
 
 /// The answer to `message`; none for a notification.
-pub fn answer(tools: &Tools, message: &str, caller: &Caller) -> Option<String> {
+pub async fn answer(tools: &Tools, message: &str, caller: &Caller<'_>) -> Option<String> {
     let error =
         |id: Value, code: i32, text: String| json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": text}}).to_string();
     let mut message: Value = match serde_json::from_str(message) {
@@ -41,7 +41,7 @@ pub fn answer(tools: &Tools, message: &str, caller: &Caller) -> Option<String> {
             all.retain(|tool| !caller.read_only || READING.iter().any(|name| tool["name"] == *name));
             json!({"tools": all})
         }
-        "tools/call" => match call(tools, message["params"].take(), caller) {
+        "tools/call" => match call(tools, message["params"].take(), caller).await {
             Ok(result) => result,
             Err(text) => return Some(error(id, -32602, text)),
         },
@@ -51,7 +51,7 @@ pub fn answer(tools: &Tools, message: &str, caller: &Caller) -> Option<String> {
 }
 
 /// Runs a tool. What goes wrong inside it is part of its result, so that the agent reads it; only a call to no tool is an `Err`.
-fn call(tools: &Tools, mut params: Value, caller: &Caller) -> Result<Value, String> {
+async fn call(tools: &Tools, mut params: Value, caller: &Caller<'_>) -> Result<Value, String> {
     let name = params["name"].as_str().ok_or("the call names no tool")?.to_string();
     let arguments = match params["arguments"].take() {
         Value::Object(arguments) => arguments,
@@ -62,7 +62,7 @@ fn call(tools: &Tools, mut params: Value, caller: &Caller) -> Result<Value, Stri
     let started = std::time::Instant::now();
     let result = match caller.read_only && !reading {
         true => Err(format!("a read-only token cannot use {name}")),
-        false => tools.call(&name, arguments, caller.project).ok_or_else(|| format!("unknown tool: {name}"))?,
+        false => tools.call(&name, arguments, caller.project).await.ok_or_else(|| format!("unknown tool: {name}"))?,
     };
     let failed = result.is_err();
     eprintln!("{name} {} ms{}", started.elapsed().as_millis(), if failed { " refused or failed" } else { "" });

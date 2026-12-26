@@ -47,8 +47,11 @@ There are two tokens: one for every tool, one for `recall`, `read` and `list` on
 | `src/embed.rs` | The embedding model |
 | `deploy/` | Building, running, backing up: see [deploy/README.md](deploy/README.md) |
 
-`cargo test` runs the tests. A question is compared with the vector of every memory, so there is no index beside the file
-to keep in step.
+Everything waits as a coroutine and nothing is locked: one task owns the model and one owns the store, and the others send them
+their work. SQLite alone knows only calls that wait for the disk; they run off the threads that serve.
+
+`cargo test` runs the tests. A question is compared with the vector of every memory. When a new version makes vectors in
+another way (`WAY` in `src/embed.rs`), it makes all of them anew at its first start, before it serves.
 
 ## Origin
 

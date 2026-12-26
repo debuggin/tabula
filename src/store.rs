@@ -1,12 +1,15 @@
 //! The memories, their links and their history, in one SQLite file.
 //!
+//! One task owns it and does the work it is sent, one piece after the other.
 //! A memory that is replaced or forgotten stays in the file and is no longer found; `history` says when and why.
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::embed::{Embedder, WAY};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS memories (
@@ -117,8 +120,47 @@ pub struct Change<'a> {
     pub reason: Option<&'a str>,
 }
 
+/// What a memory is found by.
+struct Found {
+    n: i64,
+    project: Option<String>,
+    vector: Vec<f32>,
+}
+
 pub struct Store {
-    db: Mutex<Connection>,
+    db: Connection,
+    /// Every memory that can be found; read anew after each change.
+    found: Vec<Found>,
+}
+
+type Work = Box<dyn FnOnce(&mut Store) + Send>;
+
+/// The store as the others see it: they send it work and await the answer.
+pub struct Owner(mpsc::UnboundedSender<Work>);
+
+impl Owner {
+    pub fn new(mut store: Store) -> Self {
+        let (queue, mut waiting) = mpsc::unbounded_channel::<Work>();
+        tokio::spawn(async move {
+            while let Some(work) = waiting.recv().await {
+                // SQLite knows only calls that wait for the disk, so they are kept off the threads that serve.
+                let done = tokio::task::spawn_blocking(move || {
+                    work(&mut store);
+                    store
+                });
+                store = done.await.expect("a panic ends the program");
+            }
+        });
+        Self(queue)
+    }
+
+    pub async fn with<T: Send + 'static>(&self, work: impl FnOnce(&mut Store) -> T + Send + 'static) -> T {
+        let (answer, done) = oneshot::channel();
+        // Whoever asked may be gone.
+        let work: Work = Box::new(move |store| _ = answer.send(work(store)));
+        self.0.send(work).expect("the store's task lives as long as its queue");
+        done.await.expect("every piece of work is answered")
+    }
 }
 
 const COLUMNS: &str = "m.id, m.project, m.text, m.pinned, m.source, m.created_at, m.gone_at";
@@ -151,8 +193,26 @@ fn blob(vector: &[f32]) -> Vec<u8> {
 }
 
 /// How alike two vectors of length 1 are.
-fn likeness(question: &[f32], stored: &[u8]) -> f32 {
-    question.iter().zip(stored.as_chunks::<4>().0).map(|(q, s)| q * f32::from_le_bytes(*s)).sum()
+fn likeness(one: &[f32], other: &[f32]) -> f32 {
+    // Eight sums side by side: the processor does them at once.
+    let mut sums = [0.0; 8];
+    for (a, b) in one.as_chunks::<8>().0.iter().zip(other.as_chunks::<8>().0) {
+        for n in 0..8 {
+            sums[n] += a[n] * b[n];
+        }
+    }
+    sums.iter().sum()
+}
+
+fn found(db: &Connection) -> Result<Vec<Found>, String> {
+    let mut query = db.prepare_cached("SELECT n, project, embedding FROM memories WHERE gone_at IS NULL").map_err(failed)?;
+    query
+        .query_map([], |r| {
+            let vector = r.get_ref(2)?.as_blob()?.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+            Ok(Found { n: r.get(0)?, project: r.get(1)?, vector })
+        })
+        .and_then(Iterator::collect)
+        .map_err(failed)
 }
 
 fn by_id(db: &Connection, id: &str) -> Result<Memory, String> {
@@ -242,18 +302,35 @@ impl Store {
         }
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;").map_err(failed)?;
         db.execute_batch(SCHEMA).map_err(failed)?;
-        Ok(Self { db: Mutex::new(db) })
+        let found = found(&db)?;
+        Ok(Self { db, found })
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
-        self.db.lock().expect("a panic ends the program")
+    /// Makes every vector anew when they were made in another way than the embedder's; says how many.
+    pub async fn renew_vectors(&mut self, embedder: &Embedder) -> Result<usize, String> {
+        let way: i64 = self.db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(failed)?;
+        if way == WAY {
+            return Ok(0);
+        }
+        let texts: Vec<(i64, String)> = {
+            let mut query = self.db.prepare("SELECT n, text FROM memories").map_err(failed)?;
+            query.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).and_then(Iterator::collect).map_err(failed)?
+        };
+        let vectors = embedder.memories(&texts.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>()).await?;
+        self.write(|db| {
+            for ((n, _), vector) in texts.iter().zip(&vectors) {
+                db.execute("UPDATE memories SET embedding = ?2 WHERE n = ?1", params![n, blob(vector)]).map_err(failed)?;
+            }
+            db.pragma_update(None, "user_version", WAY).map_err(failed)
+        })?;
+        Ok(vectors.len())
     }
 
-    fn write<T>(&self, work: impl FnOnce(&Transaction) -> Result<T, String>) -> Result<T, String> {
-        let mut db = self.db();
-        let change = db.transaction().map_err(failed)?;
+    fn write<T>(&mut self, work: impl FnOnce(&Transaction) -> Result<T, String>) -> Result<T, String> {
+        let change = self.db.transaction().map_err(failed)?;
         let done = work(&change)?;
         change.commit().map_err(failed)?;
+        self.found = found(&self.db)?;
         Ok(done)
     }
 
@@ -263,7 +340,7 @@ impl Store {
         if start.is_empty() || !start.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
             return Err(format!("'{start}' is not an id"));
         }
-        let db = self.db();
+        let db = &self.db;
         let mut query =
             db.prepare(&format!("SELECT {COLUMNS} FROM memories m WHERE m.id >= ?1 AND m.id < ?1 || 'g' ORDER BY m.id")).map_err(failed)?;
         let mut found = query.query_map([&start], memory).and_then(Iterator::collect::<Result<Vec<_>, _>>).map_err(failed)?;
@@ -278,29 +355,26 @@ impl Store {
     }
 
     pub fn projects(&self) -> Result<Vec<String>, String> {
-        let db = self.db();
+        let db = &self.db;
         let mut query = db.prepare("SELECT DISTINCT project FROM memories WHERE project IS NOT NULL ORDER BY 1").map_err(failed)?;
         query.query_map([], |r| r.get(0)).and_then(Iterator::collect).map_err(failed)
     }
 
     /// The memories seen from `project` that are most like the question, the best first.
     pub fn by_meaning(&self, question: &[f32], project: Option<&str>, limit: usize) -> Result<Vec<Hit>, String> {
-        let db = self.db();
-        let mut query = db.prepare_cached(&format!("SELECT m.id, m.embedding FROM memories m WHERE {SEEN}")).map_err(failed)?;
-        let mut scores: Vec<(f32, String)> = query
-            .query_map([project], |r| Ok((likeness(question, r.get_ref(1)?.as_blob()?), r.get(0)?)))
-            .and_then(Iterator::collect)
-            .map_err(failed)?;
+        let seen = |f: &&Found| project.is_none() || f.project.is_none() || f.project.as_deref() == project;
+        let mut scores: Vec<(f32, i64)> = self.found.iter().filter(seen).map(|f| (likeness(question, &f.vector), f.n)).collect();
         scores.sort_by(|a, b| b.0.total_cmp(&a.0));
         scores.truncate(limit);
-        scores.into_iter().map(|(score, id)| Ok(Hit { memory: by_id(&db, &id)?, score: Some(score) })).collect()
+        let mut query = self.db.prepare_cached(&format!("SELECT {COLUMNS} FROM memories m WHERE m.n = ?1")).map_err(failed)?;
+        scores.into_iter().map(|(score, n)| Ok(Hit { memory: query.query_row([n], memory).map_err(failed)?, score: Some(score) })).collect()
     }
 
     /// The memories that hold these words side by side, or, when none does, any of them; the best first.
     pub fn by_words(&self, words: &str, project: Option<&str>, limit: usize) -> Result<Vec<Hit>, String> {
         let quoted = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
         let any = words.split_whitespace().map(quoted).collect::<Vec<_>>().join(" OR ");
-        let db = self.db();
+        let db = &self.db;
         let mut query = db
             .prepare_cached(&format!(
                 "SELECT {COLUMNS} FROM memories_fts f JOIN memories m ON m.n = f.rowid
@@ -322,14 +396,14 @@ impl Store {
 
     /// The living memories of `project` that are linked to this one.
     pub fn linked_in(&self, project: &str, id: &str) -> Result<Vec<Memory>, String> {
-        Ok(links(&self.db(), id)?.into_iter().filter(|m| m.gone_at.is_none() && m.project.as_deref() == Some(project)).collect())
+        Ok(links(&self.db, id)?.into_iter().filter(|m| m.gone_at.is_none() && m.project.as_deref() == Some(project)).collect())
     }
 
     /// A memory, those it is linked to, and everything that happened to it, the oldest first.
     pub fn read(&self, id: &str) -> Result<(Memory, Vec<Memory>, Vec<Event>), String> {
-        let db = self.db();
-        let found = by_id(&db, id)?;
-        let links = links(&db, id)?;
+        let db = &self.db;
+        let found = by_id(db, id)?;
+        let links = links(db, id)?;
         let mut query = db
             .prepare_cached(
                 "SELECT memory_id, at, event, other_id, reason, old_text FROM history WHERE memory_id = ?1 OR other_id = ?1 ORDER BY at, n",
@@ -361,7 +435,7 @@ impl Store {
         limit: usize,
     ) -> Result<(Vec<Memory>, usize), String> {
         let which = format!("{SEEN} AND (?2 IS NULL OR (m.project IS NULL) = ?2) AND (?3 IS NULL OR m.pinned = ?3)");
-        let db = self.db();
+        let db = &self.db;
         let total: i64 = db
             .query_row(&format!("SELECT count(*) FROM memories m WHERE {which}"), params![project, global, pinned], |r| r.get(0))
             .map_err(failed)?;
@@ -378,7 +452,7 @@ impl Store {
     }
 
     /// Stores a memory. It takes over the place, the pin and the links of those it replaces, and these are gone.
-    pub fn remember(&self, new: &New) -> Result<Memory, String> {
+    pub fn remember(&mut self, new: &New) -> Result<Memory, String> {
         self.write(|db| {
             let old = new.replaces.iter().map(|id| living(db, id)).collect::<Result<Vec<_>, _>>()?;
             let place = common_place(new.place, old.iter())?
@@ -397,7 +471,7 @@ impl Store {
     }
 
     /// Changes a memory under its id; the old text goes to its history. It takes the place of those it replaces.
-    pub fn change(&self, id: &str, change: &Change) -> Result<Memory, String> {
+    pub fn change(&mut self, id: &str, change: &Change) -> Result<Memory, String> {
         if change.replaces.iter().any(|other| other == id) {
             return Err("a memory does not replace itself: give the new text in text".into());
         }
@@ -441,7 +515,7 @@ impl Store {
         })
     }
 
-    pub fn forget(&self, id: &str, reason: &str) -> Result<(), String> {
+    pub fn forget(&mut self, id: &str, reason: &str) -> Result<(), String> {
         self.write(|db| {
             living(db, id)?;
             db.execute("UPDATE memories SET gone_at = ?2 WHERE id = ?1", params![id, now()]).map_err(failed)?;
@@ -450,7 +524,7 @@ impl Store {
     }
 
     /// False: the link was there already.
-    pub fn link(&self, one: &str, other: &str) -> Result<bool, String> {
+    pub fn link(&mut self, one: &str, other: &str) -> Result<bool, String> {
         if one == other {
             return Err("a memory is not linked to itself".into());
         }

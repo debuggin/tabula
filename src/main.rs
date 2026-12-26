@@ -12,22 +12,28 @@ mod mcp;
 mod store;
 mod tools;
 
-use std::io::Read;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use axum::Router;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use sha2::{Digest, Sha256};
-use tiny_http::{Header, Method, Request, Response, Server};
 
 /// The longest message that is read.
-const LONGEST: u64 = 1024 * 1024;
+const LONGEST: usize = 1024 * 1024;
 
-struct Tokens {
+struct App {
+    tools: tools::Tools,
     full: [u8; 32],
     read_only: [u8; 32],
 }
 
-fn main() {
-    if let Err(cause) = run() {
+#[tokio::main]
+async fn main() {
+    if let Err(cause) = run().await {
         eprintln!("uteke-serve: {cause}");
         std::process::exit(1);
     }
@@ -37,75 +43,46 @@ fn setting(name: &str) -> Result<String, String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty()).ok_or_else(|| format!("{name} is not set"))
 }
 
-fn run() -> Result<(), String> {
+async fn run() -> Result<(), String> {
     let listen = setting("UTEKE_LISTEN")?;
-    let tokens = Tokens { full: digest(&setting("UTEKE_AUTH_TOKEN")?), read_only: digest(&setting("UTEKE_READ_ONLY_TOKEN")?) };
-    let tools = tools::Tools {
-        store: store::Store::open(&PathBuf::from(setting("UTEKE_STORE")?))?,
-        embedder: embed::Embedder::load(&PathBuf::from(setting("UTEKE_MODEL")?), &PathBuf::from(setting("UTEKE_ONNX_RUNTIME")?))?,
-    };
-    let server = Server::http(&listen).map_err(|e| format!("listen on {listen}: {e}"))?;
-    let threads = std::thread::available_parallelism().map_err(|e| format!("count the processors: {e}"))?;
+    let (full, read_only) = (digest(&setting("UTEKE_AUTH_TOKEN")?), digest(&setting("UTEKE_READ_ONLY_TOKEN")?));
+    let mut store = store::Store::open(&PathBuf::from(setting("UTEKE_STORE")?))?;
+    let embedder = embed::Embedder::load(&PathBuf::from(setting("UTEKE_MODEL")?), &PathBuf::from(setting("UTEKE_ONNX_RUNTIME")?))?;
+    let renewed = store.renew_vectors(&embedder).await?;
+    if renewed > 0 {
+        eprintln!("made {renewed} vectors anew");
+    }
+    let app = App { tools: tools::Tools { store: store::Owner::new(store), embedder }, full, read_only };
+    let routes =
+        Router::new().route("/health", get("ok")).route("/mcp", post(mcp)).layer(DefaultBodyLimit::max(LONGEST)).with_state(Arc::new(app));
+    let listener = tokio::net::TcpListener::bind(&listen).await.map_err(|e| format!("listen on {listen}: {e}"))?;
     eprintln!("uteke-serve {} on {listen}", env!("CARGO_PKG_VERSION"));
-    std::thread::scope(|scope| {
-        for _ in 0..threads.get() {
-            scope.spawn(|| {
-                loop {
-                    match server.recv() {
-                        Ok(request) => serve(&tools, &tokens, request),
-                        Err(e) => eprintln!("a connection failed: {e}"),
-                    }
-                }
-            });
-        }
-    });
-    Ok(())
+    axum::serve(listener, routes).await.map_err(|e| format!("serve on {listen}: {e}"))
 }
 
 fn digest(token: &str) -> [u8; 32] {
     Sha256::digest(token.trim().as_bytes()).into()
 }
 
-fn header<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
-    request.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().trim())
-}
-
 /// Some(true): read-only. The digests are compared, so the time it takes says nothing about the token.
-fn read_only(tokens: &Tokens, request: &Request) -> Option<bool> {
-    let (scheme, token) = header(request, "Authorization")?.split_once(' ')?;
+fn read_only(app: &App, headers: &HeaderMap) -> Option<bool> {
+    let (scheme, token) = headers.get(header::AUTHORIZATION)?.to_str().ok()?.split_once(' ')?;
     let given = digest(token);
     match scheme.eq_ignore_ascii_case("Bearer") {
-        true if given == tokens.full => Some(false),
-        true if given == tokens.read_only => Some(true),
+        true if given == app.full => Some(false),
+        true if given == app.read_only => Some(true),
         _ => None,
     }
 }
 
-fn serve(tools: &tools::Tools, tokens: &Tokens, mut request: Request) {
-    let named = |name: &str, value: &str| Header::from_bytes(name, value).expect("a header of ours");
-    let plain = |status: u16, text: &str| Response::from_string(text).with_status_code(status);
-    let response = match (request.url(), request.method()) {
-        ("/health", Method::Get) => plain(200, "ok"),
-        ("/mcp", Method::Post) => match read_only(tokens, &request) {
-            None => plain(401, "a valid bearer token is needed").with_header(named("WWW-Authenticate", "Bearer")),
-            Some(read_only) => {
-                let project = header(&request, "Project").filter(|p| !p.is_empty()).map(str::to_string);
-                let mut message = String::new();
-                match request.as_reader().take(LONGEST + 1).read_to_string(&mut message) {
-                    Err(e) => plain(400, &format!("the message could not be read: {e}")),
-                    Ok(_) if message.len() as u64 > LONGEST => plain(413, "the message is longer than 1 MiB"),
-                    Ok(_) => match mcp::answer(tools, &message, &mcp::Caller { read_only, project: project.as_deref() }) {
-                        Some(answer) => plain(200, &answer).with_header(named("Content-Type", "application/json")),
-                        None => plain(202, ""),
-                    }
-                    .with_header(named("MCP-Protocol-Version", mcp::PROTOCOL)),
-                }
-            }
-        },
-        ("/mcp", _) => plain(405, "only POST").with_header(named("Allow", "POST")),
-        _ => plain(404, "there is only /mcp"),
+async fn mcp(State(app): State<Arc<App>>, headers: HeaderMap, message: String) -> Response {
+    let Some(read_only) = read_only(&app, &headers) else {
+        return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "a valid bearer token is needed").into_response();
     };
-    if let Err(e) = request.respond(response) {
-        eprintln!("an answer did not arrive: {e}");
+    let project = headers.get("Project").and_then(|p| p.to_str().ok()).map(str::trim).filter(|p| !p.is_empty());
+    let version = [("MCP-Protocol-Version", mcp::PROTOCOL)];
+    match mcp::answer(&app.tools, &message, &mcp::Caller { read_only, project }).await {
+        Some(answer) => (version, [(header::CONTENT_TYPE, "application/json")], answer).into_response(),
+        None => (StatusCode::ACCEPTED, version).into_response(),
     }
 }

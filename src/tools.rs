@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 
 use crate::embed::Embedder;
 use crate::mcp::fence;
-use crate::store::{Change, Hit, Memory, New, Place, Store, first_line};
+use crate::store::{Change, Hit, Memory, New, Owner, Place, Store, first_line};
 
 /// From this likeness on a memory is named to the one who saves another: three in four of the memories that were later
 /// made into one were at least this alike.
@@ -16,7 +16,7 @@ const VERY_NEAR: f32 = 0.70;
 pub const READING: [&str; 3] = ["recall", "read", "list"];
 
 pub struct Tools {
-    pub store: Store,
+    pub store: Owner,
     pub embedder: Embedder,
 }
 
@@ -169,45 +169,22 @@ impl Arguments {
 
 impl Tools {
     /// Runs a tool for an agent whose settings name `own_project`; none when there is no such tool.
-    pub fn call(&self, name: &str, arguments: Map<String, Value>, own_project: Option<&str>) -> Option<Result<String, String>> {
+    pub async fn call(&self, name: &str, arguments: Map<String, Value>, own_project: Option<&str>) -> Option<Result<String, String>> {
         let given = Arguments(arguments);
+        let own_project = own_project.map(str::to_string);
         Some(match name {
-            "recall" => self.recall(given, own_project),
-            "read" => self.read(given),
-            "remember" => self.remember(given, own_project),
-            "change" => self.change(given, own_project),
-            "forget" => self.forget(given),
-            "link" => self.link(given),
-            "list" => self.list(given, own_project),
+            "recall" => self.recall(given, own_project).await,
+            "read" => self.read(given).await,
+            "remember" => self.remember(given, own_project).await,
+            "change" => self.change(given, own_project).await,
+            "forget" => self.forget(given).await,
+            "link" => self.link(given).await,
+            "list" => self.list(given, own_project).await,
             _ => return None,
         })
     }
 
-    /// The project to look from. One that no memory is in is refused when the call gives it; when the agent's settings name it,
-    /// it may be new and the answer says so. Either way a slip does not look like an empty answer.
-    fn view(&self, given: Option<String>, own: Option<&str>, answer: &mut Vec<String>) -> Result<Option<String>, String> {
-        let known = self.store.projects()?;
-        match given.as_deref().or(own) {
-            Some(project) if !known.iter().any(|k| k == project) => {
-                let said = format!("no memory is in the project {project}; there are: {}", known.join(", "));
-                if given.is_some() {
-                    return Err(said);
-                }
-                answer.push(format!("{said}. Your settings name it; only global memories can be found."));
-                Ok(Some(project.to_string()))
-            }
-            project => Ok(project.map(str::to_string)),
-        }
-    }
-
-    fn replaced(&self, starts: &[String]) -> Result<Vec<String>, String> {
-        let mut ids = starts.iter().map(|id| self.store.find(id)).collect::<Result<Vec<_>, _>>()?;
-        ids.sort();
-        ids.dedup();
-        Ok(ids)
-    }
-
-    fn recall(&self, mut given: Arguments, own: Option<&str>) -> Result<String, String> {
+    async fn recall(&self, mut given: Arguments, own: Option<String>) -> Result<String, String> {
         let questions = given.texts("questions")?;
         let exact = given.flag("exact")?.unwrap_or(false);
         let project = given.text("project")?;
@@ -216,74 +193,85 @@ impl Tools {
         if questions.is_empty() {
             return Err("questions is missing: a list with one question for each thing you want to know".into());
         }
-        let mut answer = Vec::new();
-        let project = self.view(project, own, &mut answer)?;
-        let mut told: HashMap<String, usize> = HashMap::new();
-        for (n, question) in questions.iter().enumerate() {
-            let hits = match exact {
-                true => self.store.by_words(question, project.as_deref(), limit)?,
-                false => self.store.by_meaning(&self.embedder.embed(question)?, project.as_deref(), limit)?,
-            };
-            answer.push(format!("## {}. {question}", n + 1));
-            if hits.is_empty() {
-                answer.push("nothing found".into());
-            }
-            for Hit { memory, score } in hits {
-                let mut head = memory.id.clone();
-                if let Some(score) = score {
-                    head.push_str(&format!(" {score:.2}"));
-                }
-                if project.is_none() || memory.project.is_none() {
-                    head.push_str(&format!(" {}", place(&memory)));
-                }
-                let first = *told.entry(memory.id.clone()).or_insert(n);
-                if first < n {
-                    answer.push(format!("{head} | see question {}", first + 1));
-                    continue;
-                }
-                answer.push(format!("{head} | {}", memory.text));
-                if let (None, Some(project)) = (&memory.project, &project) {
-                    for own in self.store.linked_in(project, &memory.id)? {
-                        answer.push(format!("  linked to it in {project}: {} | {}", own.id, first_line(&own.text)));
+        let vectors = if exact { Vec::new() } else { self.embedder.questions(&questions).await? };
+        self.store
+            .with(move |store| {
+                let mut answer = Vec::new();
+                let project = view(store, project, own.as_deref(), &mut answer)?;
+                let mut told: HashMap<String, usize> = HashMap::new();
+                for (n, question) in questions.iter().enumerate() {
+                    let hits = match exact {
+                        true => store.by_words(question, project.as_deref(), limit)?,
+                        false => store.by_meaning(&vectors[n], project.as_deref(), limit)?,
+                    };
+                    answer.push(format!("## {}. {question}", n + 1));
+                    if hits.is_empty() {
+                        answer.push("nothing found".into());
+                    }
+                    for Hit { memory, score } in hits {
+                        let mut head = memory.id.clone();
+                        if let Some(score) = score {
+                            head.push_str(&format!(" {score:.2}"));
+                        }
+                        if project.is_none() || memory.project.is_none() {
+                            head.push_str(&format!(" {}", place(&memory)));
+                        }
+                        let first = *told.entry(memory.id.clone()).or_insert(n);
+                        if first < n {
+                            answer.push(format!("{head} | see question {}", first + 1));
+                            continue;
+                        }
+                        answer.push(format!("{head} | {}", memory.text));
+                        if let (None, Some(project)) = (&memory.project, &project) {
+                            for own in store.linked_in(project, &memory.id)? {
+                                answer.push(format!("  linked to it in {project}: {} | {}", own.id, first_line(&own.text)));
+                            }
+                        }
                     }
                 }
-            }
-        }
-        Ok(answer.join("\n"))
+                Ok(answer.join("\n"))
+            })
+            .await
     }
 
-    fn read(&self, mut given: Arguments) -> Result<String, String> {
+    async fn read(&self, mut given: Arguments) -> Result<String, String> {
         let id = given.needed("id")?;
         let old_texts = given.flag("old_texts")?.unwrap_or(false);
         given.done()?;
-        let id = self.store.find(&id)?;
-        let (memory, links, events) = self.store.read(&id)?;
-        let mut answer = vec![format!("{}\ncreated {}", head(&memory), memory.created_at)];
-        answer.extend(memory.source.map(|s| format!("source: {s}")));
-        answer.push(memory.text);
-        if !links.is_empty() {
-            answer.push("\nLinks:".into());
-        }
-        answer.extend(links.iter().map(|other| format!("{} | {}", head(other), first_line(&other.text))));
-        if !events.is_empty() {
-            answer.push("\nHistory:".into());
-        }
-        for event in events {
-            let mut line = match (&event.other_id, event.memory_id == id) {
-                (Some(other), true) => format!("{} {} by {other}", event.at, event.event),
-                (Some(_), false) => format!("{} {}: {}", event.at, event.event, event.memory_id),
-                (None, _) => format!("{} {}", event.at, event.event),
-            };
-            line.extend(event.reason.map(|r| format!(" | {r}")));
-            line.extend(
-                event.old_text.map(|t| if old_texts { format!("\nold text:\n{t}") } else { format!("\nold text: {}", first_line(&t)) }),
-            );
-            answer.push(line);
-        }
-        Ok(answer.join("\n"))
+        self.store
+            .with(move |store| {
+                let id = store.find(&id)?;
+                let (memory, links, events) = store.read(&id)?;
+                let mut answer = vec![format!("{}\ncreated {}", head(&memory), memory.created_at)];
+                answer.extend(memory.source.map(|s| format!("source: {s}")));
+                answer.push(memory.text);
+                if !links.is_empty() {
+                    answer.push("\nLinks:".into());
+                }
+                answer.extend(links.iter().map(|other| format!("{} | {}", head(other), first_line(&other.text))));
+                if !events.is_empty() {
+                    answer.push("\nHistory:".into());
+                }
+                for event in events {
+                    let mut line = match (&event.other_id, event.memory_id == id) {
+                        (Some(other), true) => format!("{} {} by {other}", event.at, event.event),
+                        (Some(_), false) => format!("{} {}: {}", event.at, event.event, event.memory_id),
+                        (None, _) => format!("{} {}", event.at, event.event),
+                    };
+                    line.extend(event.reason.map(|r| format!(" | {r}")));
+                    line.extend(
+                        event
+                            .old_text
+                            .map(|t| if old_texts { format!("\nold text:\n{t}") } else { format!("\nold text: {}", first_line(&t)) }),
+                    );
+                    answer.push(line);
+                }
+                Ok(answer.join("\n"))
+            })
+            .await
     }
 
-    fn remember(&self, mut given: Arguments, own_project: Option<&str>) -> Result<String, String> {
+    async fn remember(&self, mut given: Arguments, own_project: Option<String>) -> Result<String, String> {
         let text = given.needed("text")?;
         let replaces = given.texts("replaces")?;
         let (reason, source) = (given.text("reason")?, given.text("source")?);
@@ -292,95 +280,144 @@ impl Tools {
         if reason.is_some() && replaces.is_empty() {
             return Err("reason says why memories are replaced: name them in replaces".into());
         }
-        let place = given_place(global, project.as_deref(), own_project)?;
-        let replaces = self.replaced(&replaces)?;
-        let known = self.store.projects()?;
-        let embedding = self.embedder.embed(&text)?;
-        let stored = self.store.remember(&New {
-            text: &text,
-            embedding: &embedding,
-            place,
-            own_project,
-            pinned,
-            source: source.as_deref(),
-            replaces: &replaces,
-            reason: reason.as_deref(),
-        })?;
-        let mut answer = format!("saved {}{}", at(&stored, &known), instead_of(&replaces));
-        let near: Vec<String> = self
-            .store
-            .by_meaning(&embedding, stored.project.as_deref().or(own_project), 4)?
-            .iter()
-            .filter(|hit| hit.memory.id != stored.id && hit.score.is_some_and(|score| score >= VERY_NEAR))
-            .take(3)
-            .map(|hit| format!("{} | {}", head(&hit.memory), first_line(&hit.memory.text)))
-            .collect();
-        if !near.is_empty() {
-            answer.push_str(&format!(
+        let embedding = self.embedder.memories(&[&text]).await?.remove(0);
+        self.store
+            .with(move |store| {
+                let place = given_place(global, project.as_deref(), own_project.as_deref())?;
+                let replaces = replaced(store, &replaces)?;
+                let known = store.projects()?;
+                let stored = store.remember(&New {
+                    text: &text,
+                    embedding: &embedding,
+                    place,
+                    own_project: own_project.as_deref(),
+                    pinned,
+                    source: source.as_deref(),
+                    replaces: &replaces,
+                    reason: reason.as_deref(),
+                })?;
+                let mut answer = format!("saved {}{}", at(&stored, &known), instead_of(&replaces));
+                let near: Vec<String> = store
+                    .by_meaning(&embedding, stored.project.as_deref().or(own_project.as_deref()), 4)?
+                    .iter()
+                    .filter(|hit| hit.memory.id != stored.id && hit.score.is_some_and(|score| score >= VERY_NEAR))
+                    .take(3)
+                    .map(|hit| format!("{} | {}", head(&hit.memory), first_line(&hit.memory.text)))
+                    .collect();
+                if !near.is_empty() {
+                    answer.push_str(&format!(
                 "\nVery near it are the memories below. If it takes the place of one, call change with id {} and that one in replaces.\n{}",
                 stored.id,
                 fence(&near.join("\n"))
             ));
-        }
-        Ok(answer)
+                }
+                Ok(answer)
+            })
+            .await
     }
 
-    fn change(&self, mut given: Arguments, own_project: Option<&str>) -> Result<String, String> {
+    async fn change(&self, mut given: Arguments, own_project: Option<String>) -> Result<String, String> {
         let id = given.needed("id")?;
         let (text, reason, source) = (given.text("text")?, given.text("reason")?, given.text("source")?);
         let replaces = given.texts("replaces")?;
         let (global, project, pinned) = (given.flag("global")?, given.text("project")?, given.flag("pinned")?);
         given.done()?;
-        let place = given_place(global, project.as_deref(), own_project)?;
-        let id = self.store.find(&id)?;
-        let replaces = self.replaced(&replaces)?;
-        let embedding = text.as_deref().map(|t| self.embedder.embed(t)).transpose()?;
-        let known = self.store.projects()?;
-        let changed = self.store.change(
-            &id,
-            &Change {
-                text: text.as_deref().zip(embedding.as_deref()),
-                place,
-                pinned,
-                source: source.as_deref(),
-                replaces: &replaces,
-                reason: reason.as_deref(),
-            },
-        )?;
-        Ok(format!("changed {}{}", at(&changed, &known), instead_of(&replaces)))
+        let text = match text {
+            Some(text) => {
+                let vector = self.embedder.memories(&[&text]).await?.remove(0);
+                Some((text, vector))
+            }
+            None => None,
+        };
+        self.store
+            .with(move |store| {
+                let place = given_place(global, project.as_deref(), own_project.as_deref())?;
+                let id = store.find(&id)?;
+                let replaces = replaced(store, &replaces)?;
+                let known = store.projects()?;
+                let changed = store.change(
+                    &id,
+                    &Change {
+                        text: text.as_ref().map(|(text, vector)| (text.as_str(), vector.as_slice())),
+                        place,
+                        pinned,
+                        source: source.as_deref(),
+                        replaces: &replaces,
+                        reason: reason.as_deref(),
+                    },
+                )?;
+                Ok(format!("changed {}{}", at(&changed, &known), instead_of(&replaces)))
+            })
+            .await
     }
 
-    fn forget(&self, mut given: Arguments) -> Result<String, String> {
+    async fn forget(&self, mut given: Arguments) -> Result<String, String> {
         let (id, reason) = (given.needed("id")?, given.needed("reason")?);
         given.done()?;
-        let id = self.store.find(&id)?;
-        self.store.forget(&id, &reason)?;
-        Ok(format!("forgotten {id}"))
+        self.store
+            .with(move |store| {
+                let id = store.find(&id)?;
+                store.forget(&id, &reason)?;
+                Ok(format!("forgotten {id}"))
+            })
+            .await
     }
 
-    fn link(&self, mut given: Arguments) -> Result<String, String> {
+    async fn link(&self, mut given: Arguments) -> Result<String, String> {
         let (id, to) = (given.needed("id")?, given.needed("to")?);
         given.done()?;
-        let (id, to) = (self.store.find(&id)?, self.store.find(&to)?);
-        let new = self.store.link(&id, &to)?;
-        Ok(format!("{} {id} and {to}", if new { "linked" } else { "linked already:" }))
+        self.store
+            .with(move |store| {
+                let (id, to) = (store.find(&id)?, store.find(&to)?);
+                let new = store.link(&id, &to)?;
+                Ok(format!("{} {id} and {to}", if new { "linked" } else { "linked already:" }))
+            })
+            .await
     }
 
-    fn list(&self, mut given: Arguments, own: Option<&str>) -> Result<String, String> {
+    async fn list(&self, mut given: Arguments, own: Option<String>) -> Result<String, String> {
         let (project, global, pinned) = (given.text("project")?, given.flag("global")?, given.flag("pinned")?);
         let (offset, limit) = (given.number("offset", 0)?.unwrap_or(0), given.number("limit", 1)?.unwrap_or(100));
         given.done()?;
-        let mut answer = Vec::new();
-        let project = self.view(project, own, &mut answer)?;
-        let (page, total) = self.store.list(project.as_deref(), global, pinned, offset, limit)?;
-        let end = offset + page.len();
-        answer.push(format!("{total} memories, here {} from offset {offset}", page.len()));
-        answer.extend(page.iter().map(|m| format!("{} | {}", head(m), m.text)));
-        if end < total {
-            answer.push(format!("{} more: offset {end}", total - end));
-        }
-        Ok(answer.join("\n"))
+        self.store
+            .with(move |store| {
+                let mut answer = Vec::new();
+                let project = view(store, project, own.as_deref(), &mut answer)?;
+                let (page, total) = store.list(project.as_deref(), global, pinned, offset, limit)?;
+                let end = offset + page.len();
+                answer.push(format!("{total} memories, here {} from offset {offset}", page.len()));
+                answer.extend(page.iter().map(|m| format!("{} | {}", head(m), m.text)));
+                if end < total {
+                    answer.push(format!("{} more: offset {end}", total - end));
+                }
+                Ok(answer.join("\n"))
+            })
+            .await
     }
+}
+
+/// The project to look from. One that no memory is in is refused when the call gives it; when the agent's settings name it,
+/// it may be new and the answer says so. Either way a slip does not look like an empty answer.
+fn view(store: &Store, given: Option<String>, own: Option<&str>, answer: &mut Vec<String>) -> Result<Option<String>, String> {
+    let known = store.projects()?;
+    match given.as_deref().or(own) {
+        Some(project) if !known.iter().any(|k| k == project) => {
+            let said = format!("no memory is in the project {project}; there are: {}", known.join(", "));
+            if given.is_some() {
+                return Err(said);
+            }
+            answer.push(format!("{said}. Your settings name it; only global memories can be found."));
+            Ok(Some(project.to_string()))
+        }
+        project => Ok(project.map(str::to_string)),
+    }
+}
+
+fn replaced(store: &Store, starts: &[String]) -> Result<Vec<String>, String> {
+    let mut ids = starts.iter().map(|id| store.find(id)).collect::<Result<Vec<_>, _>>()?;
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
 }
 
 /// Where the call says that a memory belongs; none when it says nothing.

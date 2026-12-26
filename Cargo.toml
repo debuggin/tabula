@@ -11,13 +11,14 @@ name = "uteke-serve"
 path = "src/main.rs"
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-18"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = "1"
 sha2 = "0.11"
-tiny_http = "0.12"
 tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"] }
 uuid = { version = "1", features = ["v7"] }
 
 [lints.rust]
