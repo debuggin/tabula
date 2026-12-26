@@ -4,7 +4,8 @@
 |---|---|
 | `Dockerfile`, `build.sh` | `sh build.sh <commit>` fetches that commit from the repository, runs its tests, and builds the image `tabula:<first 12 characters of the commit>` |
 | `run_live.sh` | Starts the live server |
-| `install.sh` | Puts the server into every agent on this machine, or takes it out, and makes each agent call it |
+| `install.sh` | Puts the server, its hook and its skill into every agent on this machine, or takes them out |
+| `SKILL.md`, `hooks.json` | The skill, and the hooks for each agent |
 | `backup.sh`, `retention.sh`, `restore.sh`, `tabula_backup*.py`, `tabula_retention.py`, `systemd/` | Daily verified backup (systemd timer), retention, restore |
 | `beads_backup.sh`, `beads_compare.py` | Backs up a [beads](https://github.com/gastownhall/beads) store with every run of `backup.sh`, and cleans it up |
 
@@ -45,20 +46,20 @@ restore a backup. The copy stays until you remove it.
 ## Putting it into the agents
 
 ```
+export TABULA_CREDENTIALS=<the folder with the tokens>
 sh install.sh            says what would change in which file, and changes nothing
 sh install.sh put        changes it, then makes each agent call the server and says which was answered
 sh install.sh out        takes it out again
 sh install.sh ask        only makes each agent call
 ```
 
-Run it where the agents run. It needs Python 3.11 or newer, and `TABULA_TOKEN` and `TABULA_READ_ONLY_TOKEN` in the environment, set
-for good and for all programs of the user (on Windows `setx TABULA_TOKEN <secret>`; what is running already does not see it).
-Claude Code gets the first, Codex and Antigravity the second. Antigravity takes no variable, so its own settings hold the token.
-The name the server has in the agents, its address and the two variables stand once, at the top of `install.sh`.
+Run it where the agents run, on Windows (in the shell of Git), Linux or macOS; it needs Python 3.11 or newer. It puts in the
+server, the hook for Claude Code (`hooks.json`) and the skill (`SKILL.md`). The token goes into the agents' own settings: Claude
+Code gets the one for every tool, Codex and Antigravity the one that only reads.
 
 The program behind it is `deploy/agents.py` of [Pensum](https://github.com/debuggin/pensum), whose clone lies beside this one
-(`../pensum`); without it `install.sh` stops and names the path. Pensum's README says which entries it makes.
-When this server takes the place of another, `sh install.sh put <name of that one>` takes the entries of that one out.
+(`../pensum`); without it `install.sh` stops and names the path. Pensum's README says which entries it makes. When this server
+takes the place of another, `sh install.sh put <name of that one>` takes the entries of that one out.
 
 ## Backup
 

@@ -1,0 +1,17 @@
+{
+  "Claude Code": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__{name}__.*",
+        "hooks": [
+          {
+            "type": "http",
+            "url": "{server}/caller",
+            "headers": { "Authorization": "Bearer {token}" },
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
