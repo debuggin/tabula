@@ -1,35 +1,34 @@
 #!/bin/sh
-# Build the image of one pinned commit, fetched from the repository's remote:
-# tests first (a failing test stops the build), then the image.
-#   sh build.sh COMMIT            (the full 40-character commit)
-# The image is named tabula:<first 12 characters of COMMIT>, for example tabula:073d48a1ce3e.
-# One commit gives one tag, and build.sh refuses a tag that already exists, so a tag
-# always names one image. Start the server with that name (run_live.sh tabula:<tag>).
-#
-# The Dockerfile goes to the daemon on stdin with no build context: the source is fetched inside the build from
-# the repository the Dockerfile names (TABULA_REPO) at COMMIT, so nothing depends on a local checkout. The Docker
-# client's own environment (DOCKER_HOST and so on) chooses the daemon.
+# Builds the image tabula:<first 12 characters of the commit> from a commit in the repository on the remote: its tests
+# first, then the image. It reads nothing else, so it works in a folder without a checkout, and a commit that was not
+# pushed is refused.
+#   sh build.sh COMMIT      (all 40 characters)
+# One commit gives one tag, and a tag that is there is not built again, so a tag always names one image. Git asks the
+# remote with the login it has on this machine; none of it goes into the image. TABULA_REMOTE names another place that has
+# the commit, for example a clone on this machine by its whole path.
 set -eu
-
-HERE="$(cd "$(dirname "$0")" && pwd)"
-COMMIT="${1:-}"
-case "$COMMIT" in
-    *[!0-9a-f]* | "") COMMIT_OK=no ;;
-    *) COMMIT_OK=yes ;;
-esac
-if [ "$COMMIT_OK" != yes ] || [ "${#COMMIT}" -ne 40 ]; then
-    echo "build.sh: give the full 40-character lowercase commit to build, e.g. sh build.sh <commit>; got '$COMMIT'" >&2
-    exit 2
+REMOTE=${TABULA_REMOTE:-https://github.com/debuggin/tabula.git}
+COMMIT=${1:?give the commit to build}
+case $COMMIT in *[!0-9a-f]*) WHOLE=no ;; *) WHOLE=yes ;; esac
+if [ "$WHOLE" = no ] || [ "${#COMMIT}" -ne 40 ]; then
+  echo "build: give all 40 characters of the commit; '$COMMIT' is not that" >&2
+  exit 2
 fi
-IMAGE="tabula:$(printf '%s' "$COMMIT" | cut -c1-12)"
+IMAGE=tabula:$(printf '%s' "$COMMIT" | cut -c1-12)
 if docker image inspect "$IMAGE" >/dev/null 2>&1; then
-    echo "build.sh: $IMAGE already exists ($(docker image inspect "$IMAGE" --format '{{.Id}}')); a tag names one image, so it is not rebuilt" >&2
-    exit 1
+  echo "build: $IMAGE is there already" >&2
+  exit 1
 fi
-export DOCKER_BUILDKIT=1
-
-echo "build.sh: tests (target test) of $COMMIT"
-docker build --progress=plain --build-arg "TABULA_COMMIT=$COMMIT" --target test - < "$HERE/Dockerfile"
-echo "build.sh: image $IMAGE"
-docker build --progress=plain --build-arg "TABULA_COMMIT=$COMMIT" -t "$IMAGE" - < "$HERE/Dockerfile"
-docker image inspect "$IMAGE" --format "build.sh: $IMAGE {{.Id}} {{index .Config.Labels \"org.opencontainers.image.revision\"}}"
+SOURCE=$(mktemp -d)
+trap 'rm -rf "$SOURCE"' EXIT
+trap 'exit 1' INT TERM
+git init -q --bare "$SOURCE"
+if ! git -C "$SOURCE" fetch -q --depth 1 "$REMOTE" "$COMMIT"; then
+  echo "build: $REMOTE did not give $COMMIT; git says why above" >&2
+  exit 1
+fi
+git -C "$SOURCE" -c core.autocrlf=false -c core.eol=lf archive -o "$SOURCE/source.tar" "$COMMIT"
+docker build --progress=plain -f deploy/Dockerfile --target test - < "$SOURCE/source.tar"
+docker build --progress=plain -f deploy/Dockerfile --build-arg "TABULA_COMMIT=$COMMIT" -t "$IMAGE" - \
+  < "$SOURCE/source.tar"
+echo "build: $IMAGE"

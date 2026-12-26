@@ -13,7 +13,7 @@ import sys
 import time
 import urllib.request
 
-URL = os.environ.get("TABULA_VERIFY_URL", "http://127.0.0.1:8767")
+URL = "http://127.0.0.1:8767"
 TOKEN = os.environ["TABULA_VERIFY_TOKEN"]
 
 

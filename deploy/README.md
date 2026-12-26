@@ -1,121 +1,123 @@
-# Building, running and backing up
+# Running Tabula
 
-| Path | What it is |
+Tabula runs as one container. These scripts build it, start it, put it into the agents, and back it up. They run on the
+Docker host, on Linux or in WSL, but for `install.sh`, which runs where the agents do. No container sees a folder of the
+host: scripts go in and backups come out as streams.
+
+| Script | What it does |
 |---|---|
-| `Dockerfile`, `build.sh` | `sh build.sh <commit>` fetches that commit from the repository, runs its tests, and builds the image `tabula:<first 12 characters of the commit>` |
-| `run_live.sh` | Starts the live server |
-| `install.sh` | Puts the server and its hooks into every agent on this machine, or takes them out |
-| `hooks.json` | The hooks for each agent |
-| `backup.sh`, `retention.sh`, `restore.sh`, `tabula_backup*.py`, `tabula_retention.py`, `systemd/` | Daily verified backup (systemd timer), retention, restore |
-| `beads_backup.sh`, `beads_compare.py` | Backs up a [beads](https://github.com/gastownhall/beads) store with every run of `backup.sh`, and cleans it up |
+| `build.sh COMMIT` | Builds the image `tabula:<first 12 characters of the commit>` |
+| `run_live.sh IMAGE [VOLUME]` | Starts the container `tabula` on `http://127.0.0.1:8769/mcp`, for this machine only |
+| `install.sh show\|put\|out\|ask` | Puts the server and its hooks into every agent on this machine, or takes them out |
+| `backup.sh` | Backs up the store while the server works, tries the backup, and keeps the ten newest |
+| `restore.sh folder\|volume BACKUP VOLUME` | Puts a backup into a new volume |
 
-## Building
+The rest is what these call, and in `systemd/` the timer for the backup.
 
-The Dockerfile reaches the Docker daemon on stdin with no build context, so the commit must be pushed first. The image holds
-the program, ONNX Runtime with the embedding model, and llama-server with the decision model; each download is pinned by its
-SHA-256. One commit gives one
-tag, and `build.sh` refuses a tag that exists, so a tag always names one image. The full commit is in the label
-`org.opencontainers.image.revision`.
+| Setting | Taken by | What it names |
+|---|---|---|
+| `TABULA_CREDENTIALS` | `run_live.sh`, `install.sh` | The folder with `live-token-rw.txt`, for every tool, and `live-token-ro.txt`, for those that only read; keep it outside any repository |
+| `TABULA_BACKUP_FOLDER` | `backup.sh`, `restore.sh` | An existing folder for the copies of the backups |
+| `TABULA_BACKUP_SECOND` | `backup.sh` | A command to run after each backup, if there is one |
+| `TABULA_REMOTE` | `build.sh` | Another place that has the commit, such as the whole path of a clone; without it `https://github.com/debuggin/tabula.git` |
 
-## Running
-
-Run the scripts on the Docker host (inside WSL on Windows), through its local Docker socket. No container mounts a host
-folder: scripts go into containers on stdin, and files come out as tar streams.
-
-| Named volume | Holds |
+| Volume | What it holds |
 |---|---|
-| `tabula-data` | `/data/tabula.db`, the whole store |
-| `tabula-backups` | the volume copy of every backup |
+| `tabula-data`, or the one given to `run_live.sh` | The store, `tabula.db` |
+| `tabula-backups` | One copy of each backup; the other is in `TABULA_BACKUP_FOLDER` |
 
-`TABULA_CREDENTIALS=<folder> sh run_live.sh tabula:<tag>` starts the server on 127.0.0.1:8769. The folder holds
-`live-token-rw.txt` and `live-token-ro.txt`, the tokens for every tool and for those that only read; keep it outside any
-repository. The script refuses when a container named `tabula` exists.
+## Build and start
 
-The server needs about 3 GB more while memories are saved, and gives them back two minutes after the last one. Run it in
-its container only: there the model's program ends with the server even when the server is killed.
+`build.sh` takes all 40 characters of a commit and fetches it from the remote, with the login git has on this machine. To
+build from a clone instead, name it by its whole path: `TABULA_REMOTE=<folder> sh build.sh <commit>`. It runs the tests
+first. A tag that is there is never built again, so a tag always names one program.
 
-The settings are the environment variables named at the top of `src/main.rs`. The image sets all but the tokens.
+The image holds the server, the model that finds memories, and the model that reads new ones, with the program that runs
+it. Each is fetched under its checksum. The published file of the second model holds parts for pictures too, which that
+program refuses, so the build leaves them out.
 
-New image over the same data: `docker stop tabula && docker rm tabula`, then `run_live.sh` with the
-new image's name.
+The [README](../README.md#start-it) shows how to make the two tokens and start the server for the first time.
+`docker logs tabula` then says `tabula <version> on 0.0.0.0:8767`, which is the address inside the container. At rest
+the server takes a good 100 MB for each processor, 2.4 GB on 21 of them. While memories are saved it takes about 3 GB
+more, and gives them back two minutes after the last one.
 
-An image with newer tables brings the store to them when it starts. Before that it copies the store into the same volume as
-`tabula.tables-<version>.db`, so three times the size of the store has to be free. When something would be lost or the
-container is stopped on the way, the store stays as it was. An older image refuses a store with newer tables; to go back,
-restore a backup. The copy stays until you remove it.
+For another version, build its image, and then:
 
-## Putting it into the agents
-
+```sh
+docker stop tabula && docker rm tabula
+sh run_live.sh tabula:<tag>
 ```
+
+The store stays in its volume. When the new version has newer tables, it first copies the store into the same volume as
+`tabula.tables-<version>.db` and then brings it to them, all of it or nothing. That needs three times the size of the
+store free. An older version refuses a store with newer tables, so the way back is a backup. The copy stays until you
+remove it. When the new version makes its vectors in another way, it makes all of them anew before it answers.
+
+## Put it into the agents
+
+```sh
 export TABULA_CREDENTIALS=<the folder with the tokens>
-sh install.sh            says what would change in which file, and changes nothing
-sh install.sh put        changes it, then makes each agent call the server and says which was answered
-sh install.sh out        takes it out again
-sh install.sh ask        only makes each agent call
+sh install.sh            # says what would change in which file, and changes nothing
+sh install.sh put        # changes it, then has each agent call the server and says which was answered
+sh install.sh ask        # only has each agent call
+sh install.sh out        # takes it out again
 ```
 
-Run it where the agents run, on Windows (in the shell of Git), Linux or macOS; it needs Python 3.11 or newer. It puts in the
-server and the hooks for Claude Code (`hooks.json`). The token goes into the agents' own settings: Claude
-Code gets the one for every tool, Codex and Antigravity the one that only reads.
+The program behind it is `deploy/agents.py` of [Pensum](https://github.com/debuggin/pensum), so a clone of Pensum has to lie
+beside this one, as `../pensum` seen from the root of the repository. Without it `install.sh` stops and names the path.
+[Pensum's page](https://github.com/debuggin/pensum/blob/main/deploy/README.md#put-it-into-the-agents) says which agents it
+finds, which files it changes, and how it takes the place of another server. Claude Code gets the token for every tool,
+Codex and Antigravity the one that only reads.
 
-A second hook of Claude Code, `hooks/ruling_saved.py`, runs in the background when a turn has ended. When the user's own words
-hold a ruling and nothing was saved, it wakes the agent once with these words; for that it asks a model through `claude -p`, on the
-same account. It does nothing for agents no person writes to, and nobody waits for it. When the model gives no answer, the agent is
-told so once, and the cause goes into `ruling_saved.log` beside the program. `python hooks/test_ruling_saved.py` tests it.
+Claude Code also gets two hooks from `hooks.json`. One tells the server before each call whether a main agent makes it, as
+[Who is calling](../README.md#who-is-calling) explains.
 
-The program behind it is `deploy/agents.py` of [Pensum](https://github.com/debuggin/pensum), whose clone lies beside this one
-(`../pensum`); without it `install.sh` stops and names the path. Pensum's README says which entries it makes. When this server
-takes the place of another, `sh install.sh put <name of that one>` takes the entries of that one out.
+The other, `hooks/ruling_saved.py`, runs in the background when a turn has ended. If the user wrote something in it that
+sounds like a ruling and nothing was saved, it wakes the agent once with those words. To tell, it asks a Claude model
+through `claude -p` on the same account, so what the user wrote in that turn goes there once more. Nobody waits for it, and
+it does nothing for agents that no person writes to. When the model gives no answer the agent is told so once, and the
+cause goes into `ruling_saved.log` beside the program. `python hooks/test_ruling_saved.py` tests it.
 
-## Backup
+## Back up
 
-- **Daily:** the systemd timer `tabula-backup@<user>.timer` fires at 13:15 host time and starts `tabula-backup@<user>.service`, which runs `backup.sh` as `<user>` (a member of the docker group), after `docker.service`. `Persistent=true` starts a missed run as soon as the host next starts.
-  - **Install:** copy both files of `systemd/` into `/etc/systemd/system/`, write `/etc/tabula/backup.env` with `TABULA_DEPLOY=<this folder of a checkout>` and `TABULA_BACKUP_FOLDER=<an existing folder for the host copy>`, then `systemctl daemon-reload && systemctl enable --now tabula-backup@<user>.timer`.
-  - **Run one now:** `systemctl start tabula-backup@<user>.service`.
-- **How:** an SQLite online-backup snapshot while the server keeps running (never a raw copy of the WAL files); `tabula_backup.py` writes every table whole to `tabula-<UTC>.ndjson`, with `.ndjson.sha256` and `.count` beside it.
-- **Two copies:** first into the volume `tabula-backups`, then streamed by tar to `TABULA_BACKUP_FOLDER`, where its sha256 is checked. Keep that folder on a different disk from Docker's storage, so each copy survives the loss of the other.
-- **Verified on every run:** the host copy is restored into the throwaway volume `tabula-verify-data`, and every table hash is compared with the manifest. A throwaway server of the live image then starts on it with no network; it must count the living memories right, find one by its own text and still read one that is gone. Then it is removed.
-- **Log:** `TABULA_BACKUP_FOLDER/backup.log`; every run ends with an `OK` or `FAILED` line.
-- **Retention:** at most the 10 newest verified backups (`KEEP` in `retention.sh`), in both copies, after each run whose own backup passed.
-  - A recorded backup that never passed its verification does not count as one of the ten and goes too.
-  - Only names recorded as `written` in `backups.manifest` (append-only, tab-separated: `<stamp> written|verified|deleted <name>`) can be deleted, each by its exact path with `rm -f --`, then a `deleted` line is appended. Never a glob or a folder.
-- **Another store with every backup:** when `TABULA_BACKUP_SECOND` is set in `/etc/tabula/backup.env`, `backup.sh` ends by running it with `sh -c`, whether or not the first backup passed. It writes to the same log, which gets a line `second command OK` or `second command FAILED`. If it fails, the first backup still stands and the service ends as failed.
-  - `beads_backup.sh` is such a command for a beads store with an embedded Dolt database. Each snapshot is a folder `beads-<UTC>/`: `dolt/` is a whole Dolt backup made by `bd backup sync`, with settings, key-value entries and history, beside bd's `config.yaml` and `metadata.json`. Before it counts, it is restored as a store of its own, `dolt fsck` reads every piece of it, and its issues, settings and last commit are compared with the live store's. The same retention applies, by the folder's own `backups.manifest`.
-  - With `BEADS_CLEAN_UP` set, it then cleans up the live store; a failed snapshot or check means no clean-up. `collect` frees unused space with `bd gc --skip-decay --full` and keeps the history. `flatten` also squashes the whole history into one commit with `bd flatten`, so that the snapshots are the only history. Plain `bd gc` deletes closed issues: never leave out `--skip-decay`.
-  - Other bd commands wait while a snapshot or a clean-up runs. Measured on a store of 3,450 issues and 18,385 commits: a snapshot held them for 27 to 35 s while the store was 1.3 GB, 665 MB of it journal; `flatten` took 2 s and left 49 MB, and a snapshot then held them for less than 1 s. A restore of that size takes about a second.
-  - `bd compact`, which squashes only the older commits, is not used: it replays every newer commit, fails when one of them does not apply, and gives the replayed ones the date of the squash.
-  - The settings:
+```sh
+TABULA_BACKUP_FOLDER=<existing folder> sh backup.sh
+```
 
-    ```sh
-    TABULA_BACKUP_SECOND=sh "$TABULA_DEPLOY/beads_backup.sh" <.beads folder> <existing folder for the snapshots> <existing folder to check them in>
-    BD=<bd program>
-    DOLT=<dolt program, at least as new as the Dolt inside bd>
-    BEADS_CLEAN_UP=<collect or flatten, or leave it out: no clean-up>
-    BEADS_BUSY=<command that succeeds while another bd command is running>
-    ```
-  - Never run the `dolt` program on a live store: on Windows, bd commands that start while it has the store open fail instead of waiting.
-  - Restoring one: see [A beads store](#a-beads-store) below.
-- **Compare with live:** `tabula_backup.py digest /data/tabula.db live > d.json`, then `tabula_backup_compare.py <backup>.ndjson d.json`.
+It says nothing on the screen; all goes into `backup.log` in that folder, where every run ends with a line `OK` or
+`FAILED`. A failed run deletes no older backup. A backup counts only after it was restored into a volume of its own with
+every table the same, and a server started on it that counted its memories right, found one by its own text, and could
+still read one that is gone. It is `tabula-<UTC>.ndjson`, every table row by row, with its checksum and its counts beside
+it. Keep the folder on another disk than Docker's.
+
+The timer does it every day at 13:15, or as soon as the host is up again. To install it, write `/etc/tabula/backup.env`:
+
+```sh
+TABULA_DEPLOY=<this folder>
+TABULA_BACKUP_FOLDER=<the folder for the copies>
+```
+
+Then, as root, with the name of a user who may use Docker:
+
+```sh
+cp systemd/tabula-backup@.service systemd/tabula-backup@.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now tabula-backup@<user>.timer
+systemctl start tabula-backup@<user>.service          # one now
+```
+
+With `TABULA_BACKUP_SECOND` in that file the same timer serves another store too. The command runs after each backup,
+whether that one passed or not, and the log says `second command OK` or `second command FAILED`. When it fails, the backup
+of Tabula still stands, and the run counts as failed. For Pensum it is
+`PENSUM_BACKUPS=<folder> sh <clone of Pensum>/deploy/backup.sh`.
 
 ## Restore
 
-1. `TABULA_BACKUP_FOLDER=<backups folder> sh restore.sh folder|volume tabula-<UTC> <new volume>` rebuilds the store in a new volume.
-   - `folder` reads the host copy and `volume` reads `tabula-backups`. Either way the sha256 is checked first.
-   - The script refuses an existing volume or store, rebuilds the word index, and checks every table hash against the manifest.
-2. To make it the live store: stop and rename the old container (`docker stop tabula && docker rename tabula tabula-old`), point `run_live.sh` at the new volume, and start it with `run_live.sh`.
-
-### A beads store
-
-A snapshot made by `beads_backup.sh` is restored into a new folder beside the damaged store, never over it. `<database>` is `dolt_database` in the snapshot's `metadata.json`.
-
 ```sh
-mkdir -p <new>/.beads/embeddeddolt
-cp <snapshot>/config.yaml <snapshot>/metadata.json <new>/.beads/
-cd <new>/.beads/embeddeddolt
-dolt sql -q "call dolt_backup('restore', 'file://<absolute path of snapshot>/dolt', '<database>')"
-export BEADS_DIR=<new>/.beads
-bd count
-bd ready
+TABULA_BACKUP_FOLDER=<folder> sh restore.sh folder tabula-<UTC> tabula-restored
+docker stop tabula && docker rm tabula
+sh run_live.sh tabula:<tag> tabula-restored
 ```
 
-`BEADS_DIR` keeps bd off the live store. To switch over, with no bd command running: rename the damaged `.beads`, and move the restored one into its place. Keep the damaged one until the restored one has been used.
+With `volume` in place of `folder` it takes the copy in the volume `tabula-backups`. A restore only ever goes into a new
+volume, so the old one stays as it was until you remove it.

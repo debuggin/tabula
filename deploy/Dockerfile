@@ -1,22 +1,15 @@
 # syntax=docker/dockerfile:1
-# The server, built from one commit of this repository. deploy/build.sh sends this file with no build context and
-# names the commit; nothing is read from a local checkout.
-#   source  the commit, fetched from TABULA_REPO
+# The Tabula server. build.sh sends the files of one commit as the build context.
 #   test    its tests (build.sh runs this stage first; a failure stops the build)
 #   build   the program
 #   final   the program, the two libraries that run models and the two models, each download pinned by its SHA-256
 
 FROM rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS source
-ARG TABULA_REPO=https://github.com/debuggin/tabula.git
-ARG TABULA_COMMIT
 WORKDIR /src
-RUN git init -q . \
- && git fetch -q --depth 1 "$TABULA_REPO" "$TABULA_COMMIT" \
- && git checkout -q FETCH_HEAD \
- && test "$(git rev-parse HEAD)" = "$TABULA_COMMIT"
+COPY . .
 
 # The cache keeps what other commits were built from. Cargo tells old from new by the times of the files, which are those of
-# the fetch, so it can take the program of one commit for that of another. What is the server's own is therefore built anew
+# the commit, so it can take the program of one commit for that of another. What is the server's own is therefore built anew
 # each time; the libraries stay. A build has the cache to itself, or another could change the program before it is copied.
 FROM source AS test
 RUN --mount=type=cache,id=tabula-cargo-registry,target=/usr/local/cargo/registry \

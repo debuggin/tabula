@@ -3,7 +3,6 @@ python:3.13-slim container next to the live server (backup.sh does that).
 
   python tabula_backup.py backup  /data/tabula.db /out/tabula-<stamp>
   python tabula_backup.py restore /in/tabula-<stamp>.ndjson /restore/tabula.db
-  python tabula_backup.py digest  <db>
 
 Why this way: the SQLite online backup API gives a transactionally consistent snapshot of the live WAL database while the
 server keeps running (never a raw file copy). The snapshot is then dumped table by table.
@@ -16,8 +15,7 @@ links and history). The FTS5 indexes are external-content, so their shadow table
 are not dumped: restore rebuilds them from the restored rows.
 
 A table's sha256 is over its rows' canonical JSON lines, sorted, so it does not depend on row
-order; `digest` prints the same hashes for any database, which is how a restore is compared
-with the live store. Exit status is non-zero on any mismatch.
+order; a restored store has to give the same ones. Exit status is non-zero on any mismatch.
 """
 
 import base64
@@ -126,23 +124,14 @@ def restore(ndjson, dst_path):
         inserts = {t: f'INSERT INTO "{t}" ({",".join(chr(34) + c + chr(34) for c in cols)}) '
                       f'VALUES ({",".join("?" * len(cols))})'
                    for t, cols in manifest["columns"].items()}
-        sequence = []
         for line in f:
             row = json.loads(line)
-            if row["t"] == "sqlite_sequence":
-                sequence.append(row["r"])  # restored last: AUTOINCREMENT inserts write their own
-                continue
             db.execute(inserts[row["t"]], [decode(v) for v in row["r"]])
-    if "sqlite_sequence" in manifest["columns"]:
-        db.execute("DELETE FROM sqlite_sequence")
-        for r in sequence:
-            db.execute(inserts["sqlite_sequence"], r)
     for item in later:
         db.execute(item["sql"])
     for v in manifest["fts5"]:
         db.execute(f'INSERT INTO "{v}"("{v}") VALUES (\'rebuild\')')
-    # A backup without it is from before the first tables that were in use; the server refuses the store it gives.
-    db.execute(f"PRAGMA user_version = {int(manifest.get('layout', 0))}")
+    db.execute(f"PRAGMA user_version = {int(manifest['layout'])}")
     db.commit()
     problems = []
     got = digest(db)
@@ -167,13 +156,6 @@ def main():
         backup(sys.argv[2], sys.argv[3])
     elif cmd == "restore":
         restore(sys.argv[2], sys.argv[3])
-    elif cmd == "digest":
-        db = sqlite3.connect(f"file:{sys.argv[2]}?mode=ro", uri=True, timeout=60)
-        if len(sys.argv) > 3:  # a live database: digest a consistent snapshot of it
-            mem = sqlite3.connect(":memory:")
-            db.backup(mem)
-            db = mem
-        print(json.dumps({"tables": digest(db)}))
     else:
         sys.exit(f"unknown command {cmd}")
 

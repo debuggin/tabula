@@ -1,15 +1,17 @@
 #!/bin/sh
 # Starts the live memory server tabula. This is the one way to start it.
-#   data:   named volume tabula-data at /data (tabula.db)
+#   data:   named volume VOLUME at /data (tabula.db), tabula-data unless another is named, for
+#           example one that restore.sh made
 #   port:   loopback only, 127.0.0.1:8769 -> 8767
 #   tokens: live-token-rw.txt and live-token-ro.txt in the folder TABULA_CREDENTIALS names (kept
 #           outside the repository), read here, never printed
 # Nothing is mounted from a host folder.
-# Run on the Docker host:  TABULA_CREDENTIALS=<folder> sh run_live.sh tabula:<tag>
+# Run on the Docker host:  TABULA_CREDENTIALS=<folder> sh run_live.sh tabula:<tag> [VOLUME]
 # The image is given by the name and tag build.sh gave it, never by a bare id, so docker ps shows the name; the
 # image id is printed with it. Refuses if a container of that name exists.
 set -eu
 IMAGE=${1:-}
+VOLUME=${2:-tabula-data}
 NAME=tabula
 unset DOCKER_HOST
 
@@ -38,7 +40,7 @@ RO=$(read_token live-token-ro.txt)
 
 docker run -d --name "$NAME" --restart unless-stopped \
   -p 127.0.0.1:8769:8767 \
-  -v tabula-data:/data \
+  -v "$VOLUME":/data \
   -e TABULA_AUTH_TOKEN="$RW" -e TABULA_READ_ONLY_TOKEN="$RO" \
   "$IMAGE"
-echo "run_live: started $NAME from $IMAGE ($ID)"
+echo "run_live: started $NAME from $IMAGE ($ID) on the volume $VOLUME"

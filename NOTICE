@@ -1,0 +1,27 @@
+Tabula
+
+Origin
+Tabula began as Uteke 0.24.2 by Anaz S. Aji and its contributors
+(https://github.com/codecoradev/uteke, commit 9e03c754), Copyright 2026
+ajianaz, licensed under the Apache License 2.0. That code is the first commit
+of this repository. It has been changed throughout since and goes its own way.
+LICENSE holds the licence, which holds for the changes too.
+
+Built into the program
+- SQLite, in the public domain (https://sqlite.org)
+- Oniguruma, under a BSD licence (https://github.com/kkos/oniguruma)
+- The Rust libraries that Cargo.lock names, each under its own licence
+
+Added by deploy/Dockerfile to the image
+- ONNX Runtime 1.24.4 by Microsoft, under the MIT licence
+  (https://github.com/microsoft/onnxruntime)
+- EmbeddingGemma 300M by Google, in the form for ONNX Runtime from
+  https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX.
+  Gemma is provided under and subject to the Gemma Terms of Use found at
+  ai.google.dev/gemma/terms
+- llama-server and its libraries from llama.cpp b13721, under the MIT licence
+  (https://github.com/ggml-org/llama.cpp); its LICENSE lies beside them
+- SenseNova Decision 4B, under the Apache License 2.0
+  (https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q4). It is
+  changed: deploy/decision_model.py leaves out the parts for pictures and videos
+- Debian, whose packages hold their licences in /usr/share/doc

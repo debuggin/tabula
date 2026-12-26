@@ -8,7 +8,8 @@
 #   - the host folder TABULA_BACKUP_FOLDER, streamed out of that volume. Put it on a different
 #     disk from Docker's storage, so each copy survives the loss of the other.
 #
-#   1. backup:  a consistent SQLite online-backup snapshot of the live store, taken while the
+#   1. backup:  a consistent SQLite online-backup snapshot of the store of the running container
+#               tabula, whichever volume that is in, taken while the
 #               server keeps running, dumped whole to tabula-backups as
 #               tabula-<UTC stamp>.ndjson (+ .sha256 and .count);
 #   2. copy:    streamed to TABULA_BACKUP_FOLDER, and its sha256 checked there;
@@ -22,9 +23,8 @@
 #      stay, in both copies; only files this script recorded as written in backups.manifest are
 #      deleted, each by its exact path;
 #   7. second command: when TABULA_BACKUP_SECOND is set, it is run with sh -c, whether or not 1-6
-#      passed, so that another store is backed up with every Tabula backup (beads_backup.sh does
-#      that for a beads store). Its failure leaves this run's Tabula backup
-#      standing, is logged, and makes this script fail.
+#      passed, so that another store is backed up with every Tabula backup. Its failure leaves this
+#      run's Tabula backup standing, is logged, and makes this script fail.
 # Everything is logged to TABULA_BACKUP_FOLDER/backup.log.
 # Docker: the host's dockerd through its local socket (DOCKER_HOST is not used).
 #   TABULA_BACKUP_FOLDER=<folder> [TABULA_BACKUP_SECOND=<command>] sh backup.sh
@@ -38,7 +38,6 @@ TOOLS=$(cd "$(dirname "$0")" && pwd)
 OUT=$(cd "$TABULA_BACKUP_FOLDER" && pwd)
 PY=python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 LIVE=tabula
-LIVE_VOL=tabula-data
 BACKUP_VOL=tabula-backups
 VERIFY=tabula-verify
 VERIFY_VOL=tabula-verify-data
@@ -95,7 +94,7 @@ fi
 echo "-- backup into $BACKUP_VOL"
 docker volume create "$BACKUP_VOL" >/dev/null
 docker run --rm --network none -u 0:0 -v "$BACKUP_VOL":/out "$PY" chown 1000:1000 /out
-docker run -i --rm --network none -u 1000:1000 -v "$LIVE_VOL":/data -v "$BACKUP_VOL":/out \
+docker run -i --rm --network none -u 1000:1000 --volumes-from "$LIVE" -v "$BACKUP_VOL":/out \
   "$PY" python - backup /data/tabula.db "/out/$NAME" < "$TOOLS/tabula_backup.py"
 # Every file this run wrote is recorded; retention deletes nothing that is not recorded here.
 for f in "$NAME.ndjson" "$NAME.ndjson.sha256" "$NAME.count"; do
