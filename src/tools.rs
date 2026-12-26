@@ -66,7 +66,7 @@ pub fn descriptions() -> Vec<Value> {
                 "reason": {"type": "string", "description": "Why it replaces them"},
                 "source": source,
                 "global": global("true: it holds in every project, not only in yours"),
-                "project": project("Another project it belongs to; without it your own"),
+                "project": project("The project it belongs to. Without it, it goes where the memories nearest to it are, and the answer says so when that is not your project"),
                 "pinned": pinned,
             }),
             &["text"],
@@ -246,7 +246,9 @@ impl Tools {
         let embedding = self.embedder.memories(&[&text]).await?.remove(0);
         self.store
             .with(move |store| {
-                let place = given_place(global, project.as_deref(), own_project.as_deref())?;
+                let told = project.is_some() || global == Some(true) || !replaces.is_empty();
+                let picked = if told { None } else { store.nearest_project(&embedding, own_project.as_deref()) };
+                let place = given_place(global, project.as_deref().or(picked.as_deref()), own_project.as_deref())?;
                 let replaces = replaced(store, &replaces)?;
                 let known = store.projects()?;
                 let stored = store.remember(&New {
@@ -259,7 +261,10 @@ impl Tools {
                     replaces: &replaces,
                     reason: reason.as_deref(),
                 })?;
-                let mut answer = format!("saved {}{}", at(&stored, &known), instead_of(&replaces));
+                let mut answer = match picked.filter(|picked| own_project.as_ref() != Some(picked)) {
+                    Some(picked) => elsewhere(&stored, &picked, own_project.as_deref()),
+                    None => format!("saved {}{}", at(&stored, &known), instead_of(&replaces)),
+                };
                 let near: Vec<String> = store
                     .by_meaning(&embedding, stored.project.as_deref().or(own_project.as_deref()), 4)?
                     .iter()
@@ -456,6 +461,19 @@ fn at(memory: &Memory, known: &[String]) -> String {
     format!("{}{}", head(memory), if new { " (a new project)" } else { "" })
 }
 
+/// Says that a memory went to a project that nobody named, and how it is moved.
+fn elsewhere(stored: &Memory, picked: &str, own: Option<&str>) -> String {
+    let (not_yours, right) = match own {
+        Some(own) => (format!(", not in {own}"), own),
+        None => (String::new(), "the right one"),
+    };
+    format!(
+        "saved in {picked}{not_yours}, because the memories nearest to it are there: {}\nIf it belongs elsewhere, call change with id {} and project {right}.",
+        head(stored),
+        stored.id
+    )
+}
+
 fn instead_of(replaced: &[String]) -> String {
     if replaced.is_empty() { String::new() } else { format!(", in the place of {}", replaced.join(", ")) }
 }
@@ -508,6 +526,50 @@ mod tests {
         let whole = format!("## 1. which lamp?\n{rule} 1.00 global | Every lamp is green.");
         assert_eq!(asked(&store, 1, None, 1).unwrap(), format!("{whole}{alphas}{betas}"));
         assert_eq!(asked(&store, 1, Some("beta"), 1).unwrap(), format!("{whole}{betas}"));
+    }
+
+    #[test]
+    fn a_memory_goes_where_the_ten_nearest_are() {
+        let mut store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        // How alike a memory is to the one that is saved: the length of its vector along the same number.
+        let mut save = |count, alike, place| {
+            for _ in 0..count {
+                let embedding: Vec<f32> = along(1).iter().map(|v| v * alike).collect();
+                let new = New {
+                    text: "x",
+                    embedding: &embedding,
+                    place: Some(place),
+                    own_project: None,
+                    pinned: None,
+                    source: None,
+                    replaces: &[],
+                    reason: None,
+                };
+                store.remember(&new).unwrap();
+            }
+            store.nearest_project(&along(1), Some("alpha"))
+        };
+        assert_eq!(save(9, 0.1, Place::Project("alpha")), None, "alpha has too few to tell");
+        assert_eq!(save(1, 0.1, Place::Project("alpha")).unwrap(), "alpha");
+        assert_eq!(save(20, 0.9, Place::Global).unwrap(), "alpha", "global ones do not count");
+        assert_eq!(save(4, 0.5, Place::Project("beta")).unwrap(), "alpha", "four of ten are in beta");
+        assert_eq!(save(1, 0.5, Place::Project("beta")).unwrap(), "beta", "as many in each, the nearest in beta");
+        assert_eq!(store.nearest_project(&along(1), None).unwrap(), "beta");
+        assert_eq!(store.nearest_project(&along(1), Some("a new one")), None);
+    }
+
+    #[test]
+    fn a_memory_saved_elsewhere_says_so_first_and_how_it_is_moved() {
+        let (store, [_, alpha, _]) = store();
+        let stored = store.read(&alpha).unwrap().0;
+        let why = "because the memories nearest to it are there";
+        assert_eq!(
+            elsewhere(&stored, "alpha", Some("beta")),
+            format!(
+                "saved in alpha, not in beta, {why}: {alpha} alpha\nIf it belongs elsewhere, call change with id {alpha} and project beta."
+            )
+        );
+        assert!(elsewhere(&stored, "alpha", None).starts_with(&format!("saved in alpha, {why}: ")));
     }
 
     #[test]

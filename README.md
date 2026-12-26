@@ -20,8 +20,12 @@ Nothing changes a memory but these calls. A memory that is replaced or forgotten
 and says when, why and by what it was replaced.
 
 A memory belongs to one project or is global, never both. `recall` searches all projects, and each answer names its place;
-where a global memory and a project's own differ, the project's holds there. An agent's settings name its project, so that no
-call has to: what it saves goes there, and `list` shows that project's memories and the global ones.
+where a global memory and a project's own differ, the project's holds there.
+
+What is saved goes to the project the call names, or, with `global: true`, to every one. When the call says neither, it goes to
+the project that most of the ten nearest memories are in; when that is not the agent's own, the answer begins with it and gives
+the call that moves it. While the agent's own project has fewer than ten memories, everything it saves without a place stays
+there. An agent's settings name its project, and `list` shows that project's memories and the global ones:
 
 ```json
 {

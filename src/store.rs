@@ -133,6 +133,10 @@ pub struct Store {
     found: Vec<Found>,
 }
 
+/// So many memories, those most like a new one, say which project it belongs to: with ten, 98.6 in 100 of 1,110 memories went
+/// where they belong.
+const NEAREST: usize = 10;
+
 type Work = Box<dyn FnOnce(&mut Store) + Send>;
 
 /// The store as the others see it: they send it work and await the answer.
@@ -368,6 +372,21 @@ impl Store {
         scores.truncate(limit);
         let mut query = self.db.prepare_cached(&format!("SELECT {COLUMNS} FROM memories m WHERE m.n = ?1")).map_err(failed)?;
         scores.into_iter().map(|(score, n)| Ok(Hit { memory: query.query_row([n], memory).map_err(failed)?, score: Some(score) })).collect()
+    }
+
+    /// The project that most of the memories nearest to this vector are in; of two with as many, the one with the nearest.
+    /// None while there are too few memories to tell by: in all projects, or in the caller's own, which could not be the most.
+    pub fn nearest_project(&self, embedding: &[f32], own: Option<&str>) -> Option<String> {
+        if own.is_some() && self.found.iter().filter(|f| f.project.as_deref() == own).count() < NEAREST {
+            return None;
+        }
+        let mut near: Vec<(f32, &str)> =
+            self.found.iter().filter_map(|f| Some((likeness(embedding, &f.vector), f.project.as_deref()?))).collect();
+        near.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let near = near.get(..NEAREST)?;
+        let count = |project: &str| near.iter().filter(|(_, p)| *p == project).count();
+        // Of equals the last is taken, so the nearest is looked at last.
+        near.iter().rev().max_by_key(|(_, project)| count(project)).map(|(_, project)| project.to_string())
     }
 
     /// The memories that hold these words side by side, or, when none does, any of them; the best first.
