@@ -10,7 +10,7 @@ that run on the processor, one to find memories and one to check new ones; no te
 |---|---|
 | `recall` | Takes a list of questions, searches each alone, by meaning or for the exact words |
 | `read` | One memory with its links and its history |
-| `remember` | Saves a memory, also in the place of others, which it names; the answer names those that are very near it |
+| `remember` | Saves a memory, also in the place of others, which it names; the answer says when it is probably a duplicate, and names those that are very near it |
 | `change` | Changes a memory; it keeps its id, the old text goes to its history. It can take the place of others too |
 | `forget` | Takes a memory out of what is found, with a reason |
 | `link` | Ties two memories that belong together |
@@ -76,7 +76,7 @@ The matcher has the name the server has in the settings. Codex shows an agent th
 | `src/ids.rs` | How ids are made, and which tool made one; the same file in [Pensum](https://github.com/debuggin/pensum) |
 | `src/store/schema.sql` | The tables, with what each key, index, view and check is for |
 | `src/embed.rs` | The embedding model |
-| `src/broad.rs` | The model that says whether a text holds more than one thing, and the program that runs it |
+| `src/broad.rs` | The model that says whether a text holds more than one thing and whether two say the same, and the program that runs it |
 | `deploy/` | Building, running, backing up: see [deploy/README.md](deploy/README.md) |
 
 Everything waits as a coroutine and nothing is locked: one task owns the model and one owns the store, and the others send them

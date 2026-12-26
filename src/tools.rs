@@ -16,6 +16,10 @@ const MOST: usize = 720;
 /// made into one were at least this alike.
 const VERY_NEAR: f32 = 0.70;
 
+/// From this likeness on the nearest memory is read beside a new one, to see whether both say the same. Every pair of
+/// memories that were later made into one was more alike than this.
+const COMPARED: f32 = 0.55;
+
 /// The tools that change nothing: all that a read-only token may use.
 pub const READING: [&str; 3] = ["recall", "read", "list"];
 
@@ -68,7 +72,7 @@ pub fn descriptions() -> Vec<Value> {
         ),
         tool(
             "remember",
-            "Saves a memory: one thing in one memory, its first line saying it plainly. When it takes the place of memories there are, name them in replaces: they are no longer found, stay in the history, and their place and links pass to the new one. The answer names memories that are very near it.",
+            "Saves a memory: one thing in one memory, its first line saying it plainly. When it takes the place of memories there are, name them in replaces: they are no longer found, stay in the history, and their place and links pass to the new one. The answer says so when it is probably a duplicate, and names memories that are very near it.",
             json!({
                 "text": {"type": "string"},
                 "replaces": replaces,
@@ -278,7 +282,9 @@ impl Tools {
         }
         self.check(&text).await?;
         let embedding = self.embedder.memories(&[&text]).await?.remove(0);
-        self.store
+        let new = text.clone();
+        let (mut answer, id, mut near) = self
+            .store
             .with(move |store| {
                 let told = project.is_some() || global == Some(true) || !replaces.is_empty();
                 let picked = if told { None } else { store.nearest_project(&embedding, own_project.as_deref())? };
@@ -294,27 +300,25 @@ impl Tools {
                     replaces: &replaces,
                     reason: reason.as_deref(),
                 })?;
-                let mut answer = match picked.filter(|picked| own_project.as_ref() != Some(picked)) {
+                let answer = match picked.filter(|picked| own_project.as_ref() != Some(picked)) {
                     Some(picked) => elsewhere(&stored, &picked, own_project.as_deref()),
                     None => format!("saved {}{}", at(&stored, &known), instead_of(&replaces)),
                 };
-                let near: Vec<String> = store
-                    .by_meaning(&embedding, stored.project.as_deref().or(own_project.as_deref()), 4)?
-                    .iter()
-                    .filter(|hit| hit.memory.id != stored.id && hit.score.is_some_and(|score| score >= VERY_NEAR))
-                    .take(3)
-                    .map(|hit| format!("{} | {}", head(&hit.memory), first_line(&hit.memory.text)))
-                    .collect();
-                if !near.is_empty() {
-                    answer.push_str(&format!(
-                "\nVery near it are the memories below. If it takes the place of one, call change with id {} and that one in replaces.\n{}",
-                stored.id,
-                fence(&near.join("\n"))
-            ));
-                }
-                Ok(answer)
+                let mut near = store.by_meaning(&embedding, stored.project.as_deref().or(own_project.as_deref()), 4)?;
+                near.retain(|hit| hit.memory.id != stored.id);
+                Ok::<_, String>((answer, stored.id, near))
             })
-            .await
+            .await?;
+        // The memory is saved, whatever becomes of this.
+        if near.first().is_some_and(|hit| hit.score >= Some(COMPARED)) {
+            match self.broad.says_the_same(&new, &near[0].memory.text).await {
+                Ok(same) if same > broad::MAY_BE_THE_SAME => answer.push_str(&twice(&id, &near.remove(0).memory, same)),
+                Ok(_) => {}
+                Err(e) => answer.push_str(&format!("\nWhether it was there already could not be found out: {e}")),
+            }
+        }
+        answer.push_str(&beside(&id, &near));
+        Ok(answer)
     }
 
     async fn change(&self, mut given: Arguments, own_project: Option<String>) -> Result<String, String> {
@@ -557,6 +561,36 @@ fn elsewhere(stored: &Memory, picked: &str, own: Option<&str>) -> String {
     )
 }
 
+/// Says that the memory just saved says what another said already, as far as `same`, the probability of that, goes, and how one
+/// of the two is left. Of a very long one from earlier times it shows the beginning, so that every program shows the answer
+/// whole.
+fn twice(id: &str, old: &Memory, same: f64) -> String {
+    let sure = if same > broad::SAME { "have probably" } else { "may have" };
+    let shown = &old.text[..old.text.floor_char_boundary(broad::LONGEST)];
+    let rest = if shown.len() < old.text.len() { " That is its beginning; read shows the rest." } else { "" };
+    format!(
+        "\nYou {sure} saved a duplicate of {}.{rest}\n{}\nIt is one when both are about the same rule or fact, also when yours says more. Then leave one of the two, now: \
+         change(id=\"{id}\", text=\"<all that holds of both, in one text>\", replaces=[\"{}\"]). The old one stays in the history. \
+         Both stay only if they are about different things.",
+        head(old),
+        fence(shown),
+        old.id
+    )
+}
+
+/// Names the memories that are very near the one just saved.
+fn beside(id: &str, near: &[Hit]) -> String {
+    let near = near.iter().filter(|hit| hit.score >= Some(VERY_NEAR)).take(3);
+    let near: Vec<String> = near.map(|hit| format!("{} | {}", head(&hit.memory), first_line(&hit.memory.text))).collect();
+    if near.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nVery near it are the memories below. If it takes the place of one, call change with id {id} and that one in replaces.\n{}",
+        fence(&near.join("\n"))
+    )
+}
+
 fn instead_of(replaced: &[String]) -> String {
     if replaced.is_empty() { String::new() } else { format!(", in the place of {}", replaced.join(", ")) }
 }
@@ -749,6 +783,34 @@ mod tests {
         assert_eq!(save(1, 0.5, Place::Project("beta")).unwrap(), "beta", "as many in each, the nearest in beta");
         assert_eq!(store.nearest_project(&along(1), None).unwrap().unwrap(), "beta");
         assert_eq!(store.nearest_project(&along(1), Some("a new one")).unwrap(), None);
+    }
+
+    #[test]
+    fn a_duplicate_is_shown_whole_with_the_call_that_leaves_one() {
+        let (store, [rule, ..]) = store();
+        let answer = twice("the-new-one", &store.read(&rule).unwrap().0, 0.96);
+        assert!(answer.starts_with(&format!("\nYou have probably saved a duplicate of {rule} global.")), "{answer}");
+        assert!(answer.contains("\nEvery lamp is green.\n"), "{answer}");
+        assert!(answer.contains("change(id=\"the-new-one\", text=\"<"), "{answer}");
+        assert!(answer.contains(&format!("replaces=[\"{rule}\"])")), "{answer}");
+        assert!(!answer.contains("read shows the rest"), "{answer}");
+        let mut long = store.read(&rule).unwrap().0;
+        long.text = "\u{e9}".repeat(40_000);
+        let answer = twice("the-new-one", &long, 0.94);
+        assert!(
+            answer.contains("You may have saved") && answer.contains("read shows the rest") && answer.len() < 5_000,
+            "{}",
+            answer.len()
+        );
+    }
+
+    #[test]
+    fn only_what_is_very_near_is_named_beside_a_new_memory() {
+        let (store, [rule, alpha, _]) = store();
+        let hit = |id: &str, score| Hit { memory: store.read(id).unwrap().0, score: Some(score) };
+        let answer = beside("the-new-one", &[hit(&rule, 0.71), hit(&alpha, 0.69)]);
+        assert!(answer.contains(&rule) && answer.contains("id the-new-one") && !answer.contains(&alpha), "{answer}");
+        assert_eq!(beside("the-new-one", &[hit(&alpha, 0.69)]), "");
     }
 
     #[test]
