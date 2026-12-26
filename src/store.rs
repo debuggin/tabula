@@ -11,42 +11,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::embed::{Embedder, WAY};
 
+mod moves;
 #[cfg(test)]
 mod tests;
-
-/// The layout of the tables in `schema.sql`, kept in the file as its `user_version`.
-const LAYOUT: i64 = 2;
-
-/// Brings over a store of the first layout, whose tables named memories by their ids and projects by their names. Its
-/// `user_version` was the way its vectors were made. The new tables are made between the two parts.
-const FROM_FIRST: (&str, &str) = (
-    "
-DROP TABLE memories_fts;
-DROP TRIGGER memories_fts_insert;
-DROP TRIGGER memories_fts_update;
-DROP INDEX links_b;
-DROP INDEX history_memory;
-DROP INDEX history_other;
-ALTER TABLE memories RENAME TO first_memories;
-ALTER TABLE links RENAME TO first_links;
-ALTER TABLE history RENAME TO first_history;
-",
-    "
-INSERT INTO projects (name) SELECT DISTINCT project FROM first_memories WHERE project IS NOT NULL ORDER BY project;
-INSERT INTO memories (n, id, project, text, pinned, source, created_at, gone_at, way, embedding)
-    SELECT m.n, m.id, p.n, m.text, m.pinned, m.source, m.created_at, m.gone_at, (SELECT user_version FROM pragma_user_version), m.embedding
-    FROM first_memories m LEFT JOIN projects p ON p.name = m.project ORDER BY m.n;
-INSERT INTO links (a, b, created_at)
-    SELECT min(a.n, b.n), max(a.n, b.n), l.created_at
-    FROM first_links l JOIN memories a ON a.id = l.a_id JOIN memories b ON b.id = l.b_id;
-INSERT INTO history (n, memory, at, event, other, reason, old_text)
-    SELECT h.n, m.n, h.at, h.event, o.n, h.reason, h.old_text
-    FROM first_history h JOIN memories m ON m.id = h.memory_id LEFT JOIN memories o ON o.id = h.other_id ORDER BY h.n;
-DROP TABLE first_history;
-DROP TABLE first_links;
-DROP TABLE first_memories;
-",
-);
 
 /// More than there are statements, so that each is prepared once and kept.
 const STATEMENTS: usize = 64;
@@ -321,28 +288,23 @@ impl Store {
         Self::prepare(db).map_err(|e| format!("{}: {e}", file.display()))
     }
 
-    fn prepare(mut db: Connection) -> Result<Self, String> {
+    fn prepare(db: Connection) -> Result<Self, String> {
+        Self::prepare_with(db, &moves::NOW)
+    }
+
+    /// Makes the tables if there are none, and brings them up if they are older.
+    fn prepare_with(db: Connection, tables: &moves::Tables) -> Result<Self, String> {
         // A change is one write at the end of a file of its own, and is on the disk when it is answered. The tables refuse
         // what points to nothing.
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;").map_err(failed)?;
         db.set_prepared_statement_cache_capacity(STATEMENTS);
-        let layout: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(failed)?;
-        if layout != LAYOUT {
-            // All of it, or nothing.
-            let change = db.transaction().map_err(failed)?;
-            let there = |what: &str| change.query_row(&format!("SELECT EXISTS ({what})"), [], |r| r.get::<_, bool>(0)).map_err(failed);
-            let make = |sql: &str| change.execute_batch(sql).map_err(failed);
-            if !there("SELECT 1 FROM sqlite_schema")? {
-                make(include_str!("store/schema.sql"))?;
-            } else if there("SELECT 1 FROM pragma_table_info('links') WHERE name = 'a_id'")? {
-                make(FROM_FIRST.0)?;
-                make(include_str!("store/schema.sql"))?;
-                make(FROM_FIRST.1)?;
-            } else {
-                return Err("it has another layout; it must be converted first".into());
-            }
-            change.pragma_update(None, "user_version", LAYOUT).map_err(failed)?;
-            change.commit().map_err(failed)?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(failed)?;
+        let empty: bool = db.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)", [], |r| r.get(0)).map_err(failed)?;
+        if empty {
+            let make = format!("BEGIN; {} PRAGMA user_version = {}; COMMIT;", tables.schema, tables.version());
+            db.execute_batch(&make).map_err(failed)?;
+        } else if version != tables.version() {
+            moves::bring_up(&db, tables, version)?;
         }
         let found = {
             let mut all = db.prepare("SELECT n, project, embedding FROM memories WHERE gone_at IS NULL").map_err(failed)?;

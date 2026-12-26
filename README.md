@@ -78,9 +78,9 @@ Everything waits as a coroutine and nothing is locked: one task owns the model a
 their work. SQLite alone knows only calls that wait for the disk; they run off the threads that serve.
 
 `cargo test` runs the tests. A question is compared with the vector of every memory. When a new version makes vectors in
-another way (`WAY` in `src/embed.rs`), it makes all of them anew at its first start, before it serves. When it has other
-tables (`LAYOUT` in `src/store.rs`), it brings the store over at its first start, all of it or nothing; an older version
-refuses the file from then on, so make a backup first.
+another way (`WAY` in `src/embed.rs`), it makes all of them anew at its first start, before it serves. When it has newer
+tables, it copies the store and brings it to them at its first start, all of it or nothing (`src/store/moves.rs`); an older
+version refuses the file from then on.
 
 ## Origin
 

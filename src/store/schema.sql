@@ -1,4 +1,4 @@
--- The tables of the store. A change here needs a new LAYOUT in store.rs, and a way for the stores that are there.
+-- The tables of the store. A change here needs a new step in moves.rs, which brings a store in use to it.
 --
 -- A memory is never deleted, so its number and its id are never used again. All times are texts in UTC, so that they sort.
 --

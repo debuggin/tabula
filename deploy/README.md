@@ -37,6 +37,11 @@ The settings are the environment variables named at the top of `src/main.rs`. Th
 New image over the same data: `docker stop memstore-uteke-live && docker rm memstore-uteke-live`, then `run_live.sh` with the
 new image's name.
 
+An image with newer tables brings the store to them when it starts. Before that it copies the store into the same volume as
+`uteke.tables-<version>.db`, so three times the size of the store has to be free. When something would be lost or the
+container is stopped on the way, the store stays as it was. An older image refuses a store with newer tables; to go back,
+restore a backup. The copy stays until you remove it.
+
 ## Putting it into the agents
 
 ```

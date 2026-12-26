@@ -1,5 +1,5 @@
-//! The tables themselves: that every question finds what it needs by an index, that wrong data is refused, that the settings
-//! are as they should be, and that a store of the first layout comes over whole.
+//! The tables themselves: that every question finds what it needs by an index, that wrong data is refused, and that
+//! the settings are as they should be.
 
 use std::collections::BTreeSet;
 use std::ffi::CStr;
@@ -20,36 +20,6 @@ const INDEXES: [&str; 7] = [
     "history_other",               // what it took the place of
 ];
 
-/// The tables of the first layout.
-const FIRST: &str = "
-CREATE TABLE memories (n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, project TEXT, text TEXT NOT NULL, embedding BLOB NOT NULL,
-    pinned INTEGER NOT NULL, source TEXT, created_at TEXT NOT NULL, gone_at TEXT) STRICT;
-CREATE TABLE links (a_id TEXT NOT NULL REFERENCES memories(id), b_id TEXT NOT NULL REFERENCES memories(id), created_at TEXT NOT NULL,
-    PRIMARY KEY (a_id, b_id), CHECK (a_id < b_id)) STRICT;
-CREATE INDEX links_b ON links(b_id);
-CREATE TABLE history (n INTEGER PRIMARY KEY, memory_id TEXT NOT NULL REFERENCES memories(id), at TEXT NOT NULL, event TEXT NOT NULL,
-    other_id TEXT REFERENCES memories(id), reason TEXT, old_text TEXT) STRICT;
-CREATE INDEX history_memory ON history(memory_id);
-CREATE INDEX history_other ON history(other_id);
-CREATE VIRTUAL TABLE memories_fts USING fts5(text, content='memories', content_rowid='n');
-CREATE TRIGGER memories_fts_insert AFTER INSERT ON memories BEGIN
-    INSERT INTO memories_fts(rowid, text) VALUES (new.n, new.text);
-END;
-CREATE TRIGGER memories_fts_update AFTER UPDATE OF text ON memories BEGIN
-    INSERT INTO memories_fts(memories_fts, rowid, text) VALUES ('delete', old.n, old.text);
-    INSERT INTO memories_fts(rowid, text) VALUES (new.n, new.text);
-END;
-INSERT INTO memories VALUES
-    (3, 'cc', 'beta', 'the third', zeroblob(3072), 1, 'a talk', '2026-01-03T00:00:00.123456789+00:00', NULL),
-    (5, 'aa', NULL, 'the first', zeroblob(3072), 0, NULL, '2026-01-01T00:00:00+00:00', '2026-01-04T00:00:00+00:00'),
-    (9, 'bb', 'alpha', 'the second', zeroblob(3072), 0, NULL, '2026-01-02T00:00:00+00:00', NULL);
-INSERT INTO links VALUES ('aa', 'cc', '2026-01-05T00:00:00+00:00'), ('bb', 'cc', '2026-01-06T00:00:00+00:00');
-INSERT INTO history VALUES
-    (2, 'aa', '2026-01-04T00:00:00+00:00', 'replaced', 'bb', 'newer', NULL),
-    (7, 'bb', '2026-01-05T00:00:00+00:00', 'changed', NULL, NULL, 'its old words');
-PRAGMA user_version = 1;
-";
-
 fn store() -> Store {
     Store::prepare(Connection::open_in_memory().unwrap()).unwrap()
 }
@@ -65,7 +35,7 @@ fn new<'a>(text: &'a str, embedding: &'a [f32], project: Option<&'a str>, replac
 }
 
 /// A store after everything was done and asked that the tools do and ask.
-fn asked() -> Store {
+pub(super) fn asked() -> Store {
     let mut store = store();
     let mut save = |text, n, project, replaces: &[String]| store.remember(&new(text, &along(n), project, replaces)).unwrap().id;
     let one = save("a green lamp", 1, Some("alpha"), &[]);
@@ -125,7 +95,7 @@ fn kept(db: &Connection) -> Vec<String> {
     kept
 }
 
-fn texts(db: &Connection, sql: &str) -> Vec<String> {
+pub(super) fn texts(db: &Connection, sql: &str) -> Vec<String> {
     rows(db, sql, [], |r| r.get(0)).unwrap()
 }
 
@@ -245,39 +215,4 @@ fn the_connection_is_set_as_it_should_be() {
     assert_eq!(["journal_mode", "synchronous", "foreign_keys", "user_version"].map(setting), ["wal", "2", "1", "2"]);
     drop(store);
     std::fs::remove_file(file).unwrap();
-}
-
-#[test]
-fn a_store_of_the_first_layout_comes_over_whole() {
-    let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(FIRST).unwrap();
-    let store = Store::prepare(db).unwrap();
-    let memories = "SELECT concat_ws('|', n, id, project, text, pinned, source, created_at, gone_at) FROM memories_shown ORDER BY n";
-    assert_eq!(
-        texts(&store.db, memories),
-        [
-            "3|cc|beta|the third|1|a talk|2026-01-03T00:00:00.123456789+00:00",
-            "5|aa|the first|0|2026-01-01T00:00:00+00:00|2026-01-04T00:00:00+00:00",
-            "9|bb|alpha|the second|0|2026-01-02T00:00:00+00:00",
-        ]
-    );
-    assert_eq!(texts(&store.db, "SELECT DISTINCT way || '|' || length(embedding) FROM memories"), ["1|3072"]);
-    let links = "SELECT concat_ws('|', a, b, created_at) FROM links ORDER BY a, b";
-    assert_eq!(texts(&store.db, links), ["3|5|2026-01-05T00:00:00+00:00", "3|9|2026-01-06T00:00:00+00:00"]);
-    let history = "SELECT concat_ws('|', n, memory, at, event, other, reason, old_text) FROM history ORDER BY n";
-    assert_eq!(
-        texts(&store.db, history),
-        ["2|5|2026-01-04T00:00:00+00:00|replaced|9|newer", "7|9|2026-01-05T00:00:00+00:00|changed|its old words"]
-    );
-    assert_eq!(store.by_words("second", None, 10).unwrap().len(), 1);
-    store.db.execute("INSERT INTO memories_fts(memories_fts, rank) VALUES ('integrity-check', 1)", []).unwrap();
-    let schema = "SELECT type || name || ifnull(sql, '') FROM sqlite_schema WHERE name NOT LIKE 'memories_fts_%' ORDER BY 1";
-    assert_eq!(texts(&store.db, schema), texts(&self::store().db, schema));
-}
-
-#[test]
-fn a_store_of_another_layout_is_refused_and_left_alone() {
-    let db = Connection::open_in_memory().unwrap();
-    db.execute_batch("CREATE TABLE memories (id TEXT)").unwrap();
-    assert!(Store::prepare(db).err().unwrap().contains("another layout"));
 }

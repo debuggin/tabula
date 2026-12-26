@@ -21,6 +21,9 @@ tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 uuid = { version = "1", features = ["v7"] }
 
+[dev-dependencies]
+rusqlite = { version = "0.43", features = ["hooks"] }
+
 [lints.rust]
 unsafe_code = "deny"
 

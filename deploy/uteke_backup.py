@@ -141,7 +141,7 @@ def restore(ndjson, dst_path):
         db.execute(item["sql"])
     for v in manifest["fts5"]:
         db.execute(f'INSERT INTO "{v}"("{v}") VALUES (\'rebuild\')')
-    # A backup without it is of the first layout, where 0 means that the vectors are made anew.
+    # A backup without it is from before the first tables that were in use; the server refuses the store it gives.
     db.execute(f"PRAGMA user_version = {int(manifest.get('layout', 0))}")
     db.commit()
     problems = []
