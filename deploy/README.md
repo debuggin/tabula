@@ -97,8 +97,8 @@ with `/hooks` and trusted it.
 In Claude Code, one hook tells the server before each call whether it comes from a main agent, as explained under
 [Who is calling](../README.md#who-is-calling).
 
-Another, `hooks/tabula_hook.py`, shows an agent the memories that bear on what it is about to do, one line each, so that it
-can read the ones that matter:
+Another, `hooks/tabula_hook.py`, shows an agent the memories that bear on what it is about to do. After a compaction it
+shows the beginning of each, otherwise the whole text:
 
 | When | What the agent is shown |
 |---|---|

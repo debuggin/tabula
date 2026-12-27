@@ -186,8 +186,8 @@ there a hook refuses the change before it reaches the server.
 
 The installer adds two more hooks to all three. One shows the agent memories that matter right now and that it doesn't
 already have in its context: after its context has been compacted, when you send a message, and before it changes
-something. The other reminds the agent if you seem to have made a decision during a turn and nothing was saved. To judge
-that, it sends what you wrote in that turn to a Claude model on your own account. See
+something (in Antigravity, right after). The other reminds the agent if you seem to have made a decision during a turn
+and nothing was saved. To judge that, it sends what you wrote in that turn to a Claude model on your own account. See
 [deploy/README.md](deploy/README.md#put-it-into-the-agents) for the details and for what differs between the three.
 
 ## Settings
