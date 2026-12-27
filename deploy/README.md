@@ -92,11 +92,12 @@ cause goes into `ruling_saved.log` beside the program. `python hooks/test_ruling
 TABULA_BACKUP_FOLDER=<existing folder> sh backup.sh
 ```
 
-It says nothing on the screen; all goes into `backup.log` in that folder, where every run ends with a line `OK` or
-`FAILED`. A failed run deletes no older backup. A backup counts only after it was restored into a volume of its own with
-every table the same, and a server started on it that counted its memories right, found one by its own text, and could
-still read one that is gone. It is `tabula-<UTC>.ndjson`, every table row by row, with its checksum and its counts beside
-it. Keep the folder on another disk than Docker's.
+It needs `python3` on the host, for `retention.sh`, which it calls at the end. It says nothing on the screen; all goes
+into `backup.log` in that folder, where every run ends with a line `OK` or `FAILED`. A failed run deletes no older
+backup. A backup counts only after it was restored into a volume of its own with every table the same, and a server
+started on it that counted its memories right, found one by its own text, and could still read one that is gone. It is
+`tabula-<UTC>.ndjson`, every table row by row, with its checksum and its counts beside it. Keep the folder on another
+disk than Docker's.
 
 The timer does it every day at 13:15, or as soon as the host is up again. To install it, write `/etc/tabula/backup.env`:
 
