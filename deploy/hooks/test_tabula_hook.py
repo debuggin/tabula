@@ -16,7 +16,7 @@ from pathlib import Path
 
 HOOK = Path(__file__).with_name("tabula_hook.py")
 # The hook with another time limit: a loaded machine makes also a healthy server late, and only two tests are about that.
-START = "import runpy, sys; hook = runpy.run_path(sys.argv[1]); hook['main'].__globals__.update(QUICK=float(sys.argv[2]), AFTER_COMPACTION=float(sys.argv[2])); hook['main']()"
+START = "import runpy, sys; hook = runpy.run_path(sys.argv[1]); hook['main'].__globals__.update(TIME=float(sys.argv[2])); hook['main']()"
 BOUNDARY = '{"type":"system","subtype":"compact_boundary"}\n'
 
 
@@ -151,20 +151,21 @@ class HookTest(unittest.TestCase):
 
 
 class Ordinary(HookTest):
-    def test_only_what_is_surely_near_and_three_at_most(self):
-        self.found = [(f"t-2222{c}", 0.9, "x" * 300) for c in "3456"] + [("t-22227", 0.61, "far")]
+    def test_the_nearest_five_and_nothing_far(self):
+        self.found = [(f"t-2222{c}", 0.5, "x" * 300) for c in "345678"] + [("t-22229", 0.49, "far")]
         lines = self.message().splitlines()
-        self.assertEqual(lines, ["Rulings on this, in tabula:"] + [f"t-2222{c} | {'x' * 100}..." for c in "345"])
-        self.found = [("t-33333", 0.61, "far")]
+        self.assertEqual(lines, ["Rulings on this, in tabula:"] + [f"t-2222{c} | {'x' * 200}..." for c in "34567"])
+        self.found = [("t-33333", 0.49, "far")]
         self.assertEqual(self.message(), "")
 
-    def test_what_is_in_view_is_not_shown_again(self):
+    def test_what_was_shown_before_is_shown_again(self):
         self.found = [("t-22223", 0.9, "one")]
-        self.assertIn("t-22223 | one", self.message())
-        self.assertEqual(self.message(), "")
-        with open(self.transcript, "a") as file:
-            file.write(BOUNDARY)
-        self.assertIn("t-22223", self.message(), "after a compaction it is out of view")
+        for _ in range(3):
+            self.assertIn("t-22223 | one", self.message(), "what was said long ago is lost sight of")
+
+    def test_a_whole_message_is_asked_about(self):
+        self.message("the lamp " * 400 + "hangs")
+        self.assertTrue(self.tabula.asked[0][1]["questions"][0].endswith("hangs"))
 
     def test_a_notice_is_asked_about_by_its_content(self):
         self.message(
@@ -230,8 +231,6 @@ class AfterCompaction(HookTest):
             "Ruled since the compaction before:", "t-22223 | new one",
             "You had looked these up most often:", "t-22225 | looked up twice", "t-22227 | looked up",
         ])  # fmt: skip
-        self.found = [("t-22225", 0.9, "looked up twice"), ("t-22227", 0.9, "looked up")]
-        self.assertEqual(self.message(), "", "nothing twice on the turn after")
 
     def test_too_much_is_named_and_can_be_read(self):
         ids = [f"t-2{a}{b}22" for a in "23456789bc" for b in "23456789bcdfg"]
@@ -337,7 +336,7 @@ class Harm(HookTest):
 
     def test_a_huge_answer(self):
         self.answers(fenced(*(f"t-22223 0.90 alpha | {'z' * 5000}" for _ in range(400))))
-        self.assertLess(len(self.message()), 600)
+        self.assertLess(len(self.message()), 1200)
 
     def test_no_settings(self):
         (self.folder / ".claude.json").unlink()

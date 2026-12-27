@@ -3,7 +3,7 @@
 It shows what the agent does not have in view, and says nothing when there is nothing:
 - after a compaction: what was ruled since the compaction before, and the memories the agent had looked up most often,
   each as it holds today;
-- at a message, and before an act that changes something: rulings that are surely near.
+- at a message, and before an act that changes something: the rulings near it, also when they were shown before.
 
 What the agent has in view it takes from the transcript, so it keeps nothing itself. Where tabula is, it takes from the
 settings of Claude Code, where it stands anyway. Whatever goes wrong, the agent works on: the hook says so in one line, once,
@@ -19,16 +19,14 @@ import threading
 import time
 
 STARTED = time.monotonic()
-# Seconds for all that is asked of tabula: at a message or an act, and after a compaction, which comes once in hours.
-QUICK, AFTER_COMPACTION = 0.2, 3.0
-# From this likeness on a ruling is shown: of what is shown then nine in ten belong to the moment, from 0.60 on six in ten.
-SURELY_NEAR = 0.62
-# At most so many rulings, each with so much from its start; the agent chooses which to read.
-RULINGS, EXCERPT = 3, 100
-# At most this many lines in all on an ordinary turn.
+# Seconds for all that is asked of tabula; Claude Code ends a hook after the ten that hooks.json gives it.
+TIME = 8.0
+# From this likeness on a ruling is shown.
+NEAR_ENOUGH = 0.5
+# At most so many lines at a message or an act, the nearest first: a wall of text is read by nobody.
 LINES = 5
-# How much of a text is asked about; the time of a question grows with its length.
-ASKED = 120
+# So much of each memory from its start; the agent chooses which to read.
+EXCERPT = 200
 # Claude Code puts a text of more than 10,000 characters into a file and shows only its beginning.
 MOST = 9000
 # Of what was looked up most often at most so many; the room is mostly used up before.
@@ -209,18 +207,17 @@ def excerpt(text, length=EXCERPT):
 # The moments
 
 
-def near(tabula, text, view):
-    """Rulings that are surely near this text and that the agent does not have in view."""
-    question = " ".join(text.split())[:ASKED]
-    if len(question) < 12:
+def near(tabula, text):
+    """Rulings that are near this text, also when they were shown before: what was said long ago is easily lost sight of."""
+    question = " ".join(text.split())
+    if not question:
         return []
     found = FOUND.findall(tabula.call("recall", questions=[question]))
-    sure = [(memory, first) for memory, likeness, first in found if float(likeness) >= SURELY_NEAR]
-    return [f"{memory} | {excerpt(first)}" for memory, first in sure if memory.encode() not in view][:RULINGS]
+    return [f"{memory} | {excerpt(first)}" for memory, likeness, first in found if float(likeness) >= NEAR_ENOUGH]
 
 
 def rulings_on(event, text, view):
-    return say(view, [("Rulings on this, in tabula:", ask(event, QUICK, lambda tabula: near(tabula, text, view)))])
+    return say(view, [("Rulings on this, in tabula:", ask(event, lambda tabula: near(tabula, text)))])
 
 
 def at_message(event):
@@ -240,7 +237,7 @@ def act_of(event):
         change = CHANGES.search(command)
         if not change:
             return ""
-        return command[max(0, change.start()) :] if len(command) > ASKED else command
+        return command[max(0, change.start()) :]
     if tool == "AskUserQuestion":
         return " ".join(str(one.get("question")) for one in given.get("questions") or [])
     return " ".join(str(given[key]) for key in ("description", "summary", "message", "prompt") if given.get(key))
@@ -290,7 +287,7 @@ def standing(tabula, memory):
         lines = f"{head}\n{rest}".splitlines()[2:-1]
         if " gone since " not in lines[0]:
             text = next(line for line in lines[1:] if not line.startswith(("created ", "source: ")))
-            return memory, f"{memory} | {excerpt(text)}"
+            return memory, f"{memory} | {excerpt(text, 100)}"
         later = re.search(r"^\S+ replaced by (t-\w{5})", rest, re.M)
         if not later:
             return None
@@ -322,7 +319,7 @@ def after_compaction(event):
                 raise one
         return read
 
-    today = ask(event, AFTER_COMPACTION, texts) if every else {}
+    today = ask(event, texts) if every else {}
     parts, room, left, shown = [], MOST, [], set()
     if isinstance(today, Failed):
         parts.append(("", today))
@@ -349,11 +346,10 @@ def after_compaction(event):
 # Putting it together
 
 
-def ask(event, seconds, question):
+def ask(event, question):
     """What the question finds in tabula, or what went wrong."""
-    until = (STARTED if seconds == QUICK else time.monotonic()) + seconds
     try:
-        return question(Tabula(event, until))
+        return question(Tabula(event, STARTED + TIME))
     except Failed as e:
         return Failed(f"tabula: {e}")
     except Exception as e:

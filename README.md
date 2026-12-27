@@ -183,11 +183,10 @@ started it. Codex and Antigravity tell the server which kind of agent is calling
 adds a hook that does it just before each call. Without that hook, Claude Code can still search and read, but every
 change is refused.
 
-The installer adds two more hooks to Claude Code. One shows the agent memories that matter right now and that it doesn't
-already have in its context: after its context has been compacted, when you send a message, and before it changes
-something. The other reminds the agent if you seem to have made a decision during a turn and nothing was saved. To judge
-that, it sends what you wrote in that turn to a Claude model on your own account. See
-[deploy/README.md](deploy/README.md#put-it-into-the-agents) for the details.
+The installer adds two more hooks to Claude Code. One shows the agent the memories that matter right now: after its
+context has been compacted, when you send a message, and before it changes something. The other reminds the agent if you
+seem to have made a decision during a turn and nothing was saved. To judge that, it sends what you wrote in that turn to
+a Claude model on your own account. See [deploy/README.md](deploy/README.md#put-it-into-the-agents) for the details.
 
 ## Settings
 

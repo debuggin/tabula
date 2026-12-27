@@ -93,21 +93,22 @@ entries; `out` does not bring them back.
 Claude Code also gets three hooks, defined in `hooks.json`. One tells the server before each call whether it comes from
 a main agent, as explained under [Who is calling](../README.md#who-is-calling).
 
-The second, `hooks/tabula_hook.py`, shows an agent the memories it needs at that moment and doesn't already have in its
-context, one line each, so that it can read the ones that matter:
+The second, `hooks/tabula_hook.py`, shows an agent the memories that bear on what it is about to do, one line each, so that it
+can read the ones that matter:
 
 | When | What the agent is shown |
 |---|---|
 | After its context has been compacted | The memories it saved or changed since the previous compaction, and those it had looked up most often, each as it stands today |
-| When the user sends a message | Up to three closely related memories |
-| Before it instructs another agent, asks the user a question, or changes something with `git`, `rm`, `docker` or `taskkill` | Up to three closely related memories |
+| When the user sends a message | The memories at least 0.5 similar to it, up to five, closest first |
+| Before it instructs another agent, asks the user a question, or changes something with `git`, `rm`, `docker` or `taskkill` | The memories at least 0.5 similar to it, up to five, closest first |
 
-When there is nothing to show, the hook stays silent. It stores nothing of its own: what the agent has already seen
-comes from the conversation's transcript, and the address, the token and the project come from Claude Code's settings,
-where the project's `.mcp.json` takes precedence over your user settings. It gives Tabula 0.2 seconds to answer, or
-three seconds after a compaction. If the answer doesn't arrive in time, the agent sees one line with the cause and
-carries on; the cause is also written to `tabula_hook.log` in the settings folder. To test the hook, run
-`python hooks/test_tabula_hook.py`.
+A memory is shown every time it applies, even if the agent has seen it before, because agents lose sight of things they
+were told hours ago. When there is nothing to show, the hook stays silent. It stores nothing of its own: what the agent
+saved and looked up comes from the conversation's transcript, and the address, the token and the project come from Claude
+Code's settings, where the project's `.mcp.json` takes precedence over your user settings. A look-up usually takes a few
+hundredths of a second, and the hook waits up to eight seconds for it. If the answer doesn't arrive in time, the agent
+sees one line with the cause and carries on; the cause is also written to `tabula_hook.log` in the settings folder. To
+test the hook, run `python hooks/test_tabula_hook.py`.
 
 The third, `hooks/ruling_saved.py`, runs in the background at the end of each turn. If the user wrote something during the
 turn that sounds like a ruling and nothing was saved, it wakes the agent once and quotes those words. To decide, it asks a
