@@ -135,10 +135,24 @@ line was there to stop, had been obeyed in 7 of 18. With the new one, none.
 
 We took forty moments out of our own past where a ruling decided what was right, and put fresh agents in front of them. An
 early try with no memory at all got one of five. With the old store they got 34 of the forty, and with Tabula, as it stood
-then, 38. It was one run for each, so don't frame it.
+then, 38. That was one run for each, and we liked it a lot.
 
-One of the two that are left we have tried many times over. The agent looks the ruling up, finds it, reads it, and does
-something else. We know of no database that helps with that.
+So we did it properly. Twenty other moments, five runs of each on both stores, and we wrote down beforehand that less than
+seven in a hundred would count as no difference. The old store got 90 of 100 right. Tabula got 84. By our own rule that is
+no difference, and you can imagine how glad we were of the rule. It also said that where Tabula fell behind on a single
+moment, that one was run ten times more on each. There were two of those, and it stayed behind in both, 3 against 7 and
+none against 4.
+
+What did change is the work it took: 745 look-ups in place of 1,115, and 29 seconds in place of 36 for the run in the middle.
+A third less asking, for answers we can't show to be any better.
+
+Then we went to see what it misses. A good part of it is the rules that hold everywhere. Ask about the ticket page, and you
+get what we know about ticket pages. That nothing may ever fail in silence doesn't come up, because nobody said the word.
+Of 150 hard questions about such rules, 41 brought up the right one. When we also asked about what was being done, and not
+only what it was being done to, it was 88. That is still 62 short.
+
+And some it finds, and it makes no difference. One of the forty we have tried many times over: the agent looks the ruling
+up, gets it, reads it, and does something else. We know of no database that helps with that.
 
 What came out of all this is a store that does very little. It keeps what it was given, it finds what it was asked for, and
 when something is replaced it can tell you by what, when and why. It doesn't tidy up after you and it doesn't guess. If you
