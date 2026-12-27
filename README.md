@@ -28,10 +28,14 @@ TABULA_REMOTE=$PWD sh deploy/build.sh "$COMMIT"          # from this clone
 sh deploy/run_live.sh "tabula:$(echo "$COMMIT" | cut -c1-12)"
 ```
 
-It listens on `http://127.0.0.1:8769/mcp`. The next step puts it into Claude Code, Codex and Antigravity. Run it where they
-run, on Windows in the shell of Git; it needs Python 3.11 or newer.
+With Docker in WSL and the agents on Windows, clone and make the folder where both can reach them, for example under
+`/mnt/c/Users/<you>`. The shell of Git calls that `/c/Users/<you>`, and `~` is another folder there than in WSL.
+
+It listens on `http://127.0.0.1:8769/mcp`. The next step puts it into Claude Code, Codex and Antigravity. Run it in the
+clone, where they run, on Windows in the shell of Git; it needs Python 3.11 or newer.
 
 ```sh
+export TABULA_CREDENTIALS=<the same folder>
 sh deploy/install.sh put          # show in place of put only says what it would change
 ```
 

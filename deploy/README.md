@@ -21,6 +21,9 @@ The rest is what these call, and in `systemd/` the timer for the backup.
 | `TABULA_BACKUP_SECOND` | `backup.sh` | A command to run after each backup, if there is one |
 | `TABULA_REMOTE` | `build.sh` | Another place that has the commit, such as the whole path of a clone; without it `https://github.com/debuggin/tabula.git` |
 
+`run_live.sh` and `install.sh` need the same folder of tokens. `~` in WSL is another folder than `~` in the shell of Git
+on Windows; what is `/mnt/c/Users/<you>` in the one is `/c/Users/<you>` in the other.
+
 | Volume | What it holds |
 |---|---|
 | `tabula-data`, or the one given to `run_live.sh` | The store, `tabula.db` |
