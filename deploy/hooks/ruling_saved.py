@@ -149,7 +149,7 @@ def main():
         found = ruling(messages)
         if found is None:
             return 0
-        line = f'The user ruled this and nothing was saved: "{short(found)}". Save it in tabula, or say in one line why there is nothing to keep.'
+        line = f'The user ruled this and nothing was saved: "{short(found)}". Save it in tabula if it lasts. What only holds for this session or for now is not saved: say so in one line.'
     except Exception as error:  # whatever goes wrong here, the agent works on as if there were no hook
         cause = " ".join((str(error) if isinstance(error, NoAnswer) else f"{type(error).__name__}: {error}").split())
         with open(os.path.splitext(os.path.abspath(__file__))[0] + ".log", "a", encoding="utf-8") as log:
