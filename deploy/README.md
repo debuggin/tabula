@@ -74,11 +74,12 @@ sh install.sh out        # takes it out again
 
 The script works on Linux, macOS and Windows (in Git Bash) and needs Python 3.11 or newer. It finds Codex, Antigravity
 and every Claude Code account (`~/.claude` and `~/.claude-<name>`), and tells you which of these agents it did not find.
-`put` and `ask` start each agent once and send it a small request, using the account it is logged in with. Claude Code
-gets the token for every tool; Codex and Antigravity get the read-only one.
+`put` and `ask` start each agent once and send it a small request, using the account it is logged in with. All of them
+get the token for every tool.
 
 The server and its token are written into each agent's own settings: `.claude.json` and `settings.json` for Claude Code,
-`~/.codex/config.toml` for Codex and `~/.gemini/config/mcp_config.json` for Antigravity. Everything else in these files
+`~/.codex/config.toml` for Codex and `~/.gemini/config/mcp_config.json` for Antigravity. The hooks of the last two go into
+the `hooks.json` in the same folders. Everything else in these files
 is left as it was, and if the script doesn't recognise the structure of a file, it leaves that file alone and says why.
 
 Before changing a file for the first time it saves a copy as `<file>.before-tabula`. `out` takes the entries out of the
@@ -90,10 +91,13 @@ Run `put` again whenever the token changes, and restart sessions that are alread
 change. If this server replaces another MCP server, `sh install.sh put <name of that server>` also removes that server's
 entries; `out` does not bring them back.
 
-Claude Code also gets three hooks, defined in `hooks.json`. One tells the server before each call whether it comes from
-a main agent, as explained under [Who is calling](../README.md#who-is-calling).
+Each agent also gets hooks, defined in `hooks.json`. Codex runs a new or changed hook only after you have looked at it there
+with `/hooks` and trusted it.
 
-The second, `hooks/tabula_hook.py`, shows an agent the memories that bear on what it is about to do, one line each, so that it
+In Claude Code, one hook tells the server before each call whether it comes from a main agent, as explained under
+[Who is calling](../README.md#who-is-calling).
+
+Another, `hooks/tabula_hook.py`, shows an agent the memories that bear on what it is about to do, one line each, so that it
 can read the ones that matter:
 
 | When | What the agent is shown |
@@ -104,18 +108,30 @@ can read the ones that matter:
 
 The hook searches with the whole text and with each of its sentences, and leaves out what the agent has already read since
 its last compaction, so that the next closest gets its place. When there is nothing to show, the hook stays silent. It stores nothing of its own: what the agent
-saved and looked up comes from the conversation's transcript, and the address, the token and the project come from Claude
-Code's settings, where the project's `.mcp.json` takes precedence over your user settings. A look-up for a message usually takes about a tenth of a second, one for
+saved and looked up comes from the conversation's transcript, and the address and the token come from the agent's own
+settings. In Claude Code the project's `.mcp.json` takes precedence over your user settings. A look-up for a message usually takes about a tenth of a second, one for
 a long order to another agent up to about three seconds, and the hook waits up to eight seconds for it. If the answer doesn't arrive in time, the agent
 sees one line with the cause and carries on; the cause is also written to `tabula_hook.log` in the settings folder. To
 test the hook, run `python hooks/test_tabula_hook.py`.
 
-The third, `hooks/ruling_saved.py`, runs in the background at the end of each turn. If the user wrote something during the
+The last, `hooks/ruling_saved.py`, runs at the end of each turn. If the user wrote something during the
 turn that sounds like a ruling and nothing was saved, it wakes the agent once and quotes those words. To decide, it asks a
-Claude model through `claude -p` on the same account, which means that what the user wrote in that turn is sent to Claude a
-second time. Nothing waits for this hook, and it does nothing for agents that no person writes to. If the model gives no
+Claude model through `claude -p`, which means that what the user wrote in that turn is sent to Claude, in Claude Code a
+second time. It does nothing for agents that no person writes to. If the model gives no
 answer, the agent is told so once, and the cause is written to `ruling_saved.log` next to the installed hook. To test the
 hook, run `python hooks/test_ruling_saved.py`.
+
+The three agents don't offer hooks the same possibilities:
+
+| | Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| Memories after a compaction and at a message | yes | yes | yes; subagents get them at their first message too |
+| Memories before an act | yes | yes, but not before it instructs another agent, since Codex encrypts that text | no, a hook there can only allow or refuse an act |
+| Reminder to save | in the background | the turn ends only after the check, usually a few seconds | as in Codex |
+| Changes refused to agents started by others | by the server | by the server | by the server, and by `tabula_hook.py` for `agy -p` |
+
+For Codex and Antigravity the reminder needs Claude Code on the same machine, logged in. The hooks were tried with Codex and
+Antigravity on Windows, not yet on Linux or macOS.
 
 ## Back up
 

@@ -9,12 +9,11 @@
 # word: sh install.sh put <its name>. Run it where the agents run.
 # The program that does it is agents.py beside this file, which knows no server by itself.
 set -eu
-: "${TABULA_CREDENTIALS:?name the folder with live-token-rw.txt and live-token-ro.txt}"
+: "${TABULA_CREDENTIALS:?name the folder with live-token-rw.txt}"
 HERE=$(dirname "$0")
-# Codex and Antigravity get the token that only reads.
 for PYTHON in python3 python; do
   "$PYTHON" -c 'import tomllib' 2>/dev/null && exec "$PYTHON" "$HERE/agents.py" "${1:-show}" "$HERE" tabula \
-    http://127.0.0.1:8769/mcp "$TABULA_CREDENTIALS/live-token-rw.txt" "$TABULA_CREDENTIALS/live-token-ro.txt" \
+    http://127.0.0.1:8769/mcp "$TABULA_CREDENTIALS/live-token-rw.txt" \
     list '{"limit": 1}' "${2:-}"
 done
 echo "install: this needs Python 3.11 or newer" >&2

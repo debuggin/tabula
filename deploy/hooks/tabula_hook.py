@@ -10,7 +10,8 @@ settings of the program the agent runs in, where it stands anyway. Whatever goes
 in one line, once, and writes the cause to tabula_hook.log in the settings folder.
 
 Its last argument names the program: codex, antigravity, or nothing for Claude Code. Antigravity can't show an agent anything
-before an act, and it has one moment for the other two: before each question to the model.
+before an act, and it has one moment for the other two: before each question to the model. Before a change of a memory it
+refuses one that no main agent makes, since Antigravity doesn't tell the server of agy -p.
 """
 
 import itertools
@@ -312,6 +313,37 @@ def text_of(content):
     return str(content)
 
 
+def typed(event):
+    """Whether a person writes in this conversation of Antigravity: no agent started it, neither itself nor with agy -p."""
+    if event["rootConversationId"] != event["conversationId"]:
+        return False
+    # The command line keeps here what is typed into it, and nothing of agy -p. The app has no such file.
+    history = os.path.join(event["artifactDirectoryPath"], "..", "..", "history.jsonl")
+    if not os.path.exists(history):
+        return True
+    with open(history, "rb") as file:
+        return event["conversationId"].encode() in file.read()
+
+
+def before_change(event):
+    """In Antigravity: why this call is refused, if it is."""
+    if tool_of(event["toolCall"]) not in ("remember", "change", "forget", "link") or typed(event):
+        return ""
+    return (
+        "Only the main agent changes memories; one that it started looks them up. Tell the agent that started you what "
+        "should be saved or changed, in the words of who said it, and when that was."
+    )
+
+
+def tool_of(call):
+    """The tool of tabula that this call in Antigravity is for; none when it is for something else."""
+    given = call.get("args") or {}
+    if call["name"] == "call_mcp_tool":
+        return given.get("ToolName") if given.get("ServerName") == "tabula" else None
+    tool = call["name"].removeprefix("mcp_tabula_")
+    return tool if tool != call["name"] else None
+
+
 def answered(rows):
     """Each call to tabula that was answered, in the transcript of Codex or Antigravity: the tool, and its answer."""
     for at, row in enumerate(rows):
@@ -322,10 +354,8 @@ def answered(rows):
                 yield item["tool"], text_of(result.get("content"))
         # The answers stand below the calls, in their order.
         for number, call in enumerate(row.get("tool_calls") or [], at + 1):
-            given = call.get("args") or {}
-            lazy = call["name"] == "call_mcp_tool" and given.get("ServerName") == "tabula"
-            tool = given.get("ToolName") if lazy else call["name"].removeprefix("mcp_tabula_")
-            if (lazy or tool != call["name"]) and number < len(rows) and rows[number].get("status") == "DONE":
+            tool = tool_of(call)
+            if tool and number < len(rows) and rows[number].get("status") == "DONE":
                 yield tool, str(rows[number].get("content"))
 
 
@@ -496,7 +526,7 @@ def note(cause):
 MOMENTS = {
     "SessionStart": after_compaction,
     "UserPromptSubmit": at_message,
-    "PreToolUse": before_act,
+    "PreToolUse": before_change if PROGRAM == "antigravity" else before_act,
     "PreInvocation": before_model,
 }
 
@@ -512,7 +542,9 @@ def main():
         note(text)
     if text and name:
         answer = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
-        if PROGRAM == "antigravity":
+        if PROGRAM == "antigravity" and name == "PreToolUse":
+            answer = {"decision": "deny", "reason": text}
+        elif PROGRAM == "antigravity":
             answer = {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
         # A lone half of a sign can't be written as UTF-8; as JSON's own escape it can.
         sys.stdout.write(json.dumps(answer))

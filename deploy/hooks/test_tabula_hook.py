@@ -529,6 +529,21 @@ class Elsewhere(HookTest):
         self.antigravity(answer(), {"type": "SYSTEM_MESSAGE", "content": message})
         self.assertEqual(self.tabula.asked[-1][1]["questions"], ["The lamp hangs"])
 
+    def test_antigravity_refuses_a_change_that_no_main_agent_makes(self):
+        own = self.folder / "brain" / "c1"
+        own.mkdir(parents=True)
+
+        def refused(tool, of="c1", root=None, server="tabula"):
+            event = {"hookEventName": "PreToolUse", "artifactDirectoryPath": str(own), "conversationId": of}
+            for call in ({"name": f"mcp_{server}_{tool}"}, {"name": "call_mcp_tool", "args": {"ServerName": server, "ToolName": tool}}):
+                yield self.run_in("antigravity", {**event, "rootConversationId": root or of, "toolCall": call}) != ""
+
+        self.assertEqual([*refused("remember", "c2")], [False, False], "the app keeps no history")
+        (self.folder / "history.jsonl").write_text('{"display":"the lamp","conversationId":"c1"}\n')
+        for tool in ("remember", "change", "forget", "link"):
+            self.assertEqual([*refused(tool), *refused(tool, "c2"), *refused(tool, "c1", "c0")], [False] * 2 + [True] * 4, tool)
+        self.assertEqual([*refused("recall", "c2"), *refused("remember", "c2", server="other")], [False] * 4)
+
     def test_down(self):
         self.tabula.close()
         self.assertIn("tabula: ", self.codex("UserPromptSubmit", prompt="who may take the lamp?"))

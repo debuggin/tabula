@@ -6,8 +6,8 @@ With Tabula, an agent can save decisions, rules and lessons learned, and find th
 searching for their meaning rather than their exact words. Tabula is a single [MCP](https://modelcontextprotocol.io)
 server with seven tools and one SQLite file.
 
-The server runs its models on your own CPU and sends no text anywhere. For Claude Code, however, the installer adds a
-hook that sends what you write to a Claude model, as described under [Who is calling](#who-is-calling).
+The server runs its models on your own CPU and sends no text anywhere. The installer, however, adds a hook to your agents
+that sends what you write to a Claude model, as described under [Who is calling](#who-is-calling).
 
 If everything your agents need to know fits into the instructions file they read at startup, keep it there; you don't
 need Tabula.
@@ -175,22 +175,20 @@ the new memory there.
 The server accepts two tokens, the ones you created during setup. The read-write token gives an agent every tool, while
 the read-only token gives it only `recall`, `read` and `list`. Requests without a valid token get a 401.
 
-The installer gives Claude Code the read-write token, and Codex and Antigravity the read-only one. That is our
-preference, not a technical limit: we let only Claude Code decide what is saved. If you want the others to save memories
-too, put the read-write token into their settings, and do so again whenever you have rerun the installer, which puts the
-read-only one back.
+The installer gives Claude Code, Codex and Antigravity the read-write token.
 
-Even with the read-write token, only a main agent can save or change memories. A subagent, meaning one that was started
-by another agent, can only search and read. If it tries to save something, it is told to pass it on to the agent that
-started it. Codex and Antigravity tell the server which kind of agent is calling. Claude Code doesn't, so the installer
-adds a hook that does it just before each call. Without that hook, Claude Code can still search and read, but every
-change is refused.
+Even with that token, only a main agent, the one you talk to, can save or change memories. A subagent, meaning one that was
+started by another agent, can only search and read. If it tries to save something, it is told to pass it on to the agent that
+started it. A session started with `codex exec` or `agy -p` counts as a subagent too. Codex tells the server which kind of
+agent is calling. Claude Code doesn't, so the installer adds a hook that does it just before each call; without that hook,
+Claude Code can still search and read, but every change is refused. Antigravity names its subagents but not `agy -p`, so
+there a hook refuses the change before it reaches the server.
 
-The installer adds two more hooks to Claude Code. One shows the agent memories that matter right now and that it doesn't
+The installer adds two more hooks to all three. One shows the agent memories that matter right now and that it doesn't
 already have in its context: after its context has been compacted, when you send a message, and before it changes
 something. The other reminds the agent if you seem to have made a decision during a turn and nothing was saved. To judge
 that, it sends what you wrote in that turn to a Claude model on your own account. See
-[deploy/README.md](deploy/README.md#put-it-into-the-agents) for the details.
+[deploy/README.md](deploy/README.md#put-it-into-the-agents) for the details and for what differs between the three.
 
 ## Settings
 

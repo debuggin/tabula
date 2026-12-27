@@ -69,6 +69,9 @@
     ]
   },
   "Antigravity": {
+    "PreToolUse": [
+      { "matcher": "call_mcp_tool|mcp_{name}_.*", "hooks": [{ "type": "command", "command": "{python} -I -S \"{hooks}/tabula_hook.py\" antigravity", "timeout": 10 }] }
+    ],
     "PreInvocation": [
       { "type": "command", "command": "{python} -I -S \"{hooks}/tabula_hook.py\" antigravity", "timeout": 10 }
     ],

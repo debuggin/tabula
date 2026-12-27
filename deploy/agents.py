@@ -1,12 +1,11 @@
 """Puts an MCP server and its hooks into every agent of this machine, or takes them out again.
 
-  python agents.py show|put|out|ask FOLDER NAME URL TOKEN READING_TOKEN TOOL ARGUMENTS [REPLACED]
+  python agents.py show|put|out|ask FOLDER NAME URL TOKEN TOOL ARGUMENTS [REPLACED]
 
 show says what put would change; put changes it and then asks; out takes all that is of NAME out; ask makes each agent
 call TOOL, one that only reads, with ARGUMENTS (JSON). FOLDER has hooks.json, with the hooks that go
 into the settings of each agent; below "Earlier programs" it names the programs that hooks of an older version started,
-and those hooks go with their programs. TOKEN and READING_TOKEN are files: Claude Code and Codex get the token in the
-first, Antigravity that in the second. It goes into the agent's own settings, so that nothing has to be set in the
+and those hooks go with their programs. TOKEN is a file with the token that every agent gets. It goes into the agent's own settings, so that nothing has to be set in the
 environment, which is done in another way on every system. REPLACED is a server whose entries go.
 
 It knows no server by itself, so any server that is reached over HTTP is put in with the same file. Each entry is cut
@@ -488,7 +487,7 @@ def agents(server, replaced):
         say("Codex: not on this machine")
     if program := shutil.which("agy"):
         config = HOME / ".gemini" / "config"
-        files = [(config / "mcp_config.json", Servers({"serverUrl": server.url, "headers": headers(server.reading)}))]
+        files = [(config / "mcp_config.json", Servers({"serverUrl": server.url, "headers": headers(server.token)}))]
         files += hooks("Antigravity", Named, config / "hooks.json")
         yield Agent("Antigravity", program, files, antigravity)
     else:
@@ -578,11 +577,10 @@ def antigravity(program, ask):
 
 
 class Server:
-    def __init__(self, folder, name, url, token, reading, tool, arguments):
+    def __init__(self, folder, name, url, token, tool, arguments):
         self.name, self.url, self.tool = name, url, tool
-        self.token, self.reading = (Path(file).read_text("utf-8").strip() for file in (token, reading))
+        self.token = Path(token).read_text("utf-8").strip()
         keep_secret(self.token)
-        keep_secret(self.reading)
         self.folder = Path(folder)
         self.wanted = json.loads((self.folder / "hooks.json").read_text("utf-8"))
         self.earlier = self.wanted.pop("Earlier programs", [])
@@ -654,7 +652,7 @@ def write(path, text, server, mode_of=None):
     fresh.write_bytes(text.encode("utf-8"))
     if mode_of:
         shutil.copymode(mode_of, fresh)
-    if server.token in text or server.reading in text:
+    if server.token in text:
         fresh.chmod(0o600)
     os.replace(fresh, path)
 
@@ -730,7 +728,7 @@ def main():
     act, *given = sys.argv[1:]
     if act not in ("show", "put", "out", "ask"):
         raise Wrong(f"show, put, out or ask, not {act}")
-    server, replaced = Server(*given[:7]), "".join(given[7:])
+    server, replaced = Server(*given[:6]), "".join(given[6:])
     found = list(agents(server, replaced))
     if act != "ask":
         files = [file for agent in found for file in agent.files]

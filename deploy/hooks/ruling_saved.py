@@ -105,28 +105,19 @@ def turn(path, prompt):
     return messages, saved
 
 
-def typed(said, first):
-    """Whether a person writes in this session of Codex or Antigravity, and no agent started it."""
-    if PROGRAM == "codex":
-        # Claude Code is named here when its plugin for Codex started the session.
-        return first.get("originator") not in ("codex_exec", "Claude Code") and not isinstance(first.get("source"), dict)
-    if said["rootConversationId"] != said["conversationId"]:
-        return False
-    # The command line keeps here what is typed into it, and nothing of agy -p. The app has no such file.
-    typed_in = os.path.join(said["artifactDirectoryPath"], "..", "..", "history.jsonl")
-    if not os.path.exists(typed_in):
-        return True
-    with open(typed_in, "rb") as file:
-        return said["conversationId"].encode() in file.read()
-
-
 def turn_elsewhere(said):
-    """What turn gives, from a transcript of Codex or Antigravity."""
+    """What turn gives, from a transcript of Codex or Antigravity; nothing when an agent started the session."""
     import tabula_hook
 
     with open(tabula_hook.transcript_of(said), "rb") as file:
         rows = tabula_hook.rows_of(file.read())
-    if not typed(said, rows[0].get("payload") or {}):
+    if PROGRAM == "codex":
+        first = rows[0]["payload"]
+        # Claude Code is named here when its plugin for Codex started the session.
+        typed = first["originator"] not in ("codex_exec", "Claude Code") and not isinstance(first["source"], dict)
+    else:
+        typed = tabula_hook.typed(said)
+    if not typed:
         return [], False
     before, messages, now, ended = "", [], [], False
     for row in rows:
