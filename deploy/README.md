@@ -99,8 +99,8 @@ can read the ones that matter:
 | When | What the agent is shown |
 |---|---|
 | After its context has been compacted | The memories it saved or changed since the previous compaction, and those it had looked up most often, each as it stands today |
-| When the user sends a message | The memories at least 0.5 similar to it, up to five, closest first |
-| Before it instructs another agent, asks the user a question, or changes something with `git`, `rm`, `docker` or `taskkill` | The memories at least 0.5 similar to it, up to five, closest first |
+| When the user sends a message | The memories at least 0.5 similar to it, up to three, closest first |
+| Before it instructs another agent, asks the user a question, or changes something with `git`, `rm`, `docker` or `taskkill` | The memories at least 0.5 similar to it, up to three, closest first |
 
 A memory is shown every time it applies, even if the agent has seen it before, because agents lose sight of things they
 were told hours ago. When there is nothing to show, the hook stays silent. It stores nothing of its own: what the agent

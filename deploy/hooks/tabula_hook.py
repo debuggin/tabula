@@ -23,10 +23,10 @@ STARTED = time.monotonic()
 TIME = 8.0
 # From this likeness on a ruling is shown.
 NEAR_ENOUGH = 0.5
-# At most so many lines at a message or an act, the nearest first: a wall of text is read by nobody.
-LINES = 5
+# At most so many rulings at a message or an act, the nearest first: a wall of text is read by nobody.
+LINES = 3
 # So much of each memory from its start; the agent chooses which to read.
-EXCERPT = 200
+EXCERPT = 100
 # Claude Code puts a text of more than 10,000 characters into a file and shows only its beginning.
 MOST = 9000
 # Of what was looked up most often at most so many; the room is mostly used up before.
@@ -287,7 +287,7 @@ def standing(tabula, memory):
         lines = f"{head}\n{rest}".splitlines()[2:-1]
         if " gone since " not in lines[0]:
             text = next(line for line in lines[1:] if not line.startswith(("created ", "source: ")))
-            return memory, f"{memory} | {excerpt(text, 100)}"
+            return memory, f"{memory} | {excerpt(text)}"
         later = re.search(r"^\S+ replaced by (t-\w{5})", rest, re.M)
         if not later:
             return None

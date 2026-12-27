@@ -151,10 +151,10 @@ class HookTest(unittest.TestCase):
 
 
 class Ordinary(HookTest):
-    def test_the_nearest_five_and_nothing_far(self):
+    def test_the_nearest_three_and_nothing_far(self):
         self.found = [(f"t-2222{c}", 0.5, "x" * 300) for c in "345678"] + [("t-22229", 0.49, "far")]
         lines = self.message().splitlines()
-        self.assertEqual(lines, ["Rulings on this, in tabula:"] + [f"t-2222{c} | {'x' * 200}..." for c in "34567"])
+        self.assertEqual(lines, ["Rulings on this, in tabula:"] + [f"t-2222{c} | {'x' * 100}..." for c in "345"])
         self.found = [("t-33333", 0.49, "far")]
         self.assertEqual(self.message(), "")
 
@@ -336,7 +336,7 @@ class Harm(HookTest):
 
     def test_a_huge_answer(self):
         self.answers(fenced(*(f"t-22223 0.90 alpha | {'z' * 5000}" for _ in range(400))))
-        self.assertLess(len(self.message()), 1200)
+        self.assertLess(len(self.message()), 600)
 
     def test_no_settings(self):
         (self.folder / ".claude.json").unlink()
