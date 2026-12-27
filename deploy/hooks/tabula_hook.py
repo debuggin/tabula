@@ -1,4 +1,4 @@
-"""The hook of Claude Code that shows an agent the memories in tabula that it needs now.
+"""The hook of Claude Code, Codex and Antigravity that shows an agent the memories in tabula that it needs now.
 
 It shows what the agent does not have in view, and says nothing when there is nothing:
 - after a compaction: what was ruled since the compaction before, and the memories the agent had looked up most often,
@@ -6,8 +6,11 @@ It shows what the agent does not have in view, and says nothing when there is no
 - at a message, and before an act that changes something: the three rulings nearest to it that it has not read since.
 
 What the agent has in view it takes from the transcript, so it keeps nothing itself. Where tabula is, it takes from the
-settings of Claude Code, where it stands anyway. Whatever goes wrong, the agent works on: the hook says so in one line, once,
-and writes the cause to tabula_hook.log in the settings folder.
+settings of the program the agent runs in, where it stands anyway. Whatever goes wrong, the agent works on: the hook says so
+in one line, once, and writes the cause to tabula_hook.log in the settings folder.
+
+Its last argument names the program: codex, antigravity, or nothing for Claude Code. Antigravity can't show an agent anything
+before an act, and it has one moment for the other two: before each question to the model.
 """
 
 import itertools
@@ -44,7 +47,18 @@ CHANGES = re.compile(
     r"\bgit\b[^|;&\n]*\s(merge|rebase|cherry-pick|commit|push|revert|reset|clean|worktree (add|remove)|branch -[dD])\b"
     r"|(^|[;&|\n]\s*)(rm|rmdir|del|Remove-Item)\s|\bdocker\b[^|;&\n]*\s(rm|rmi|prune)\b|\btaskkill\b|\bStop-Process\b"
 )
-BOUNDARY = b'"subtype":"compact_boundary"'
+PROGRAM = sys.argv[-1] if sys.argv[-1] in ("codex", "antigravity") else "claude"
+NAME = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}[PROGRAM]
+# How a compaction stands in the transcript.
+BOUNDARY = {
+    "claude": b'"subtype":"compact_boundary"',
+    "codex": b'"type":"compacted"',
+    "antigravity": b'"type":"CHECKPOINT"',
+}[PROGRAM]
+HOLDS = "What holds now, from tabula and not from the summary; read shows one whole."
+# In Antigravity: an answer of the model, and what the user or another agent wrote.
+ANSWER = b'"type":"PLANNER_RESPONSE"'
+WRITTEN = re.compile(r"<USER_REQUEST>\n(.*)\n</USER_REQUEST>|\[Message\] [^\n]*? content=(.*)\n</SYSTEM_MESSAGE>", re.S)
 
 
 class Failed(Exception):
@@ -56,6 +70,35 @@ class Refused(Failed):
 
 
 # Tabula
+
+
+def folder_of_settings():
+    if PROGRAM == "codex":
+        return os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+    if PROGRAM == "antigravity":
+        return os.path.join(os.path.expanduser("~"), ".gemini", "config")
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+
+
+def entry_of(name, cwd):
+    """The address and the headers of an MCP server, as the program has them."""
+    if PROGRAM == "claude":
+        return settings_of(name, cwd)
+    if PROGRAM == "codex":
+        import tomllib
+
+        try:
+            with open(os.path.join(folder_of_settings(), "config.toml"), "rb") as file:
+                entry = tomllib.load(file).get("mcp_servers", {}).get(name, {})
+        except FileNotFoundError:
+            entry = {}
+        entry = entry and {"url": entry.get("url", ""), "headers": entry.get("http_headers", {})}
+    else:
+        entry = read_json(os.path.join(folder_of_settings(), "mcp_config.json")).get("mcpServers", {}).get(name, {})
+        entry = entry and {"url": entry.get("serverUrl", ""), "headers": entry.get("headers", {})}
+    if not entry:
+        raise Failed(f"it is not in the settings of {NAME}")
+    return entry
 
 
 def settings_of(name, cwd):
@@ -75,7 +118,7 @@ def settings_of(name, cwd):
         if entry:
             filled = re.sub(r"\$\{(\w+)\}", lambda m: os.environ.get(m[1], ""), json.dumps(entry))
             return json.loads(filled)
-    raise Failed("it is not in the settings of Claude Code")
+    raise Failed(f"it is not in the settings of {NAME}")
 
 
 def read_json(path):
@@ -89,7 +132,7 @@ def read_json(path):
 class Tabula:
     def __init__(self, event, until):
         self.until = until
-        entry = settings_of("tabula", event.get("cwd") or ".")
+        entry = entry_of("tabula", event.get("cwd") or ".")
         address = re.match(r"http://([^/:]+):(\d+)(/.*)$", entry.get("url", ""))
         if not address:
             raise Failed(f"its address can't be used: {entry.get('url')}")
@@ -169,8 +212,8 @@ def at_once(*jobs):
 
 
 def transcript_of(event):
-    path = event.get("transcript_path") or ""
-    if event.get("agent_id"):
+    path = event.get("transcript_path") or event.get("transcriptPath") or ""
+    if event.get("agent_id") and PROGRAM == "claude":
         path = os.path.join(path.removesuffix(".jsonl"), "subagents", f"agent-{event['agent_id']}.jsonl")
     return path
 
@@ -252,8 +295,8 @@ def act_of(event):
         if not change:
             return ""
         return command[max(0, change.start()) :]
-    if tool == "AskUserQuestion":
-        return " ".join(str(one.get("question")) for one in given.get("questions") or [])
+    if tool in ("AskUserQuestion", "request_user_input_async"):
+        return " ".join(str(one.get("question") or one.get("title")) for one in given.get("questions") or [])
     return " ".join(str(given[key]) for key in ("description", "summary", "message", "prompt") if given.get(key))
 
 
@@ -269,9 +312,51 @@ def text_of(content):
     return str(content)
 
 
+def answered(rows):
+    """Each call to tabula that was answered, in the transcript of Codex or Antigravity: the tool, and its answer."""
+    for at, row in enumerate(rows):
+        item = (row.get("payload") or {}).get("item") or {}
+        if item.get("type") == "McpToolCall" and item.get("server") == "tabula":
+            result = item.get("result") or {}
+            if item.get("status") == "completed" and not result.get("isError"):
+                yield item["tool"], text_of(result.get("content"))
+        # The answers stand below the calls, in their order.
+        for number, call in enumerate(row.get("tool_calls") or [], at + 1):
+            given = call.get("args") or {}
+            lazy = call["name"] == "call_mcp_tool" and given.get("ServerName") == "tabula"
+            tool = given.get("ToolName") if lazy else call["name"].removeprefix("mcp_tabula_")
+            if (lazy or tool != call["name"]) and number < len(rows) and rows[number].get("status") == "DONE":
+                yield tool, str(rows[number].get("content"))
+
+
+def rows_of(stretch):
+    """The records of a transcript; what is cut off at its beginning is none."""
+    rows = []
+    for line in stretch.split(b"\n"):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
 def dealt_with(stretch):
     """The memories this conversation saved or changed, the last first, and those it looked up, the most often found first."""
     calls, saved, found = {}, [], {}
+
+    def count(tool, ids):
+        if tool in ("remember", "change"):
+            saved.extend(ids[:1])
+        if tool in ("recall", "read"):
+            for memory in set(ids):
+                found[memory] = found.get(memory, 0) + 1
+
+    if PROGRAM != "claude":
+        for tool, text in answered(rows_of(stretch)):
+            count(tool, MEMORY.findall(text))
+        stretch = b""
     for line in stretch.split(b"\n"):
         if b'"mcp__tabula__' not in line and b'"tool_result"' not in line:
             continue
@@ -284,12 +369,7 @@ def dealt_with(stretch):
                 calls[part["id"]] = part["name"].removeprefix("mcp__tabula__")
             if part.get("type") != "tool_result" or part.get("is_error"):
                 continue
-            tool, ids = calls.get(part.get("tool_use_id")), MEMORY.findall(text_of(part.get("content")))
-            if tool in ("remember", "change"):
-                saved += ids[:1]
-            if tool in ("recall", "read"):
-                for memory in set(ids):
-                    found[memory] = found.get(memory, 0) + 1
+            count(calls.get(part.get("tool_use_id")), MEMORY.findall(text_of(part.get("content"))))
     return list(dict.fromkeys(reversed(saved))), sorted(found, key=lambda memory: (-found[memory], memory))
 
 
@@ -312,7 +392,8 @@ def standing(tabula, memory):
 def after_compaction(event):
     path = transcript_of(event)
     stretch = since_compaction(path)
-    if b'"type":"assistant"' not in stretch:
+    view = b"" if PROGRAM == "claude" else stretch
+    if PROGRAM != "claude" or b'"type":"assistant"' not in stretch:
         # The compaction that was just made stands in it already.
         stretch = since_compaction(path, before=1)
     saved, found = dealt_with(stretch)
@@ -352,9 +433,21 @@ def after_compaction(event):
         parts.append((title, lines))
     if left:
         parts.append(("", [f"Left out; read shows each: {' '.join(left)}"]))
-    text = say(b"", parts, most=sys.maxsize)
-    start = "What holds now, from tabula and not from the summary; read shows one whole."
-    return text and f"{start}\n{text}"
+    text = say(view, parts, most=sys.maxsize)
+    return text and f"{HOLDS}\n{text}"
+
+
+def before_model(event):
+    """In Antigravity. What is new since the last answer of the model stands below it in the transcript. Only a compaction in
+    the middle of the work comes after this moment, so it is seen at the next one, with one answer below it."""
+    path, texts = transcript_of(event), []
+    view = since_compaction(path)
+    if view.startswith(BOUNDARY) and view.count(ANSWER) < 2 and not in_view(HOLDS, view):
+        texts.append(after_compaction(event))
+    written = (WRITTEN.search(str(row.get("content"))) for row in rows_of(view[max(0, view.rfind(ANSWER)) :]))
+    if message := "\n".join(found[1] or found[2] for found in written if found):
+        texts.append(at_message({**event, "prompt": message}))
+    return "\n".join(filter(None, texts))
 
 
 # Putting it together
@@ -393,9 +486,8 @@ def say(view, parts, most=LINES):
 
 def note(cause):
     """Keeps the cause of a failure. When that fails too, the agent has still been told."""
-    folder = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
     try:
-        with open(os.path.join(folder, "tabula_hook.log"), "a", encoding="utf-8") as file:
+        with open(os.path.join(folder_of_settings(), "tabula_hook.log"), "a", encoding="utf-8") as file:
             file.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {' '.join(cause.split())}\n")
     except OSError:
         pass
@@ -405,6 +497,7 @@ MOMENTS = {
     "SessionStart": after_compaction,
     "UserPromptSubmit": at_message,
     "PreToolUse": before_act,
+    "PreInvocation": before_model,
 }
 
 
@@ -412,13 +505,15 @@ def main():
     name = ""
     try:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
-        name = event["hook_event_name"]
+        name = event["hookEventName" if PROGRAM == "antigravity" else "hook_event_name"]
         text = MOMENTS[name](event)
     except Exception as e:
         text = f"The hook of tabula failed: {e!r}. So nothing of it is shown here; ask it yourself."
         note(text)
     if text and name:
         answer = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
+        if PROGRAM == "antigravity":
+            answer = {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
         # A lone half of a sign can't be written as UTF-8; as JSON's own escape it can.
         sys.stdout.write(json.dumps(answer))
         sys.stdout.flush()

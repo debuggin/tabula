@@ -89,6 +89,71 @@ CASES = {
 }
 
 
+def codex(text, kind="UserMessage", **more):
+    return {"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": kind, "content": [{"type": "text", "text": text}], **more}}}
+
+
+def meta(originator="codex-tui", source="cli"):
+    return {"type": "session_meta", "payload": {"originator": originator, "source": source}}
+
+
+def saves(status="completed"):
+    return codex("", "McpToolCall", server="tabula", tool="remember", status=status, result={"content": [], "isError": status != "completed"})
+
+
+def step(kind, text="", *calls, **more):
+    return {"type": kind, "status": "DONE", "content": text, **({"tool_calls": [{"name": name, "args": {}} for name in calls]} if calls else {}), **more}
+
+
+def typed(text):
+    return step("USER_INPUT", f"<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>")
+
+
+BEFORE = [codex("Shall all files go in kiwi?", "AgentMessage"), {"type": "event_msg", "payload": {"type": "task_complete"}}]
+ANSWERED = [typed("hello"), step("PLANNER_RESPONSE", "Shall all files go in kiwi?")]
+SEEN = SAY % f"{RULE!r} if 'Shall all files go in kiwi?' in asked and 'hello' not in asked else 'none'"
+# name: (program, records, more of the event, stand-in for claude, whether the agent goes on)
+ELSEWHERE = {
+    "codex, not saved": ("codex", [meta(), codex("hello"), *BEFORE, codex(RULE), codex("ok", "AgentMessage")], {}, SEEN, True),
+    "codex, no ruling": ("codex", [meta(), *BEFORE, codex("how far are we?")], {}, NO, False),
+    "codex, saved": ("codex", [meta(), *BEFORE, codex(RULE), saves()], {}, NEVER, False),
+    "codex, refused to save": ("codex", [meta(), *BEFORE, codex(RULE), saves("failed")], {}, YES, True),
+    "codex, saved in the turn before": ("codex", [meta(), saves(), *BEFORE, codex(RULE)], {}, YES, True),
+    "codex, has spoken already": ("codex", [meta(), codex(RULE)], {"stop_hook_active": True}, NEVER, False),
+    "codex exec": ("codex", [meta("codex_exec", "exec"), codex(RULE)], {}, NEVER, False),
+    "codex, a subagent": ("codex", [meta(source={"subagent": {}}), codex(RULE)], {}, NEVER, False),
+    "agy, not saved": ("antigravity", [*ANSWERED, typed(RULE), step("PLANNER_RESPONSE", "ok")], {}, SEEN, True),
+    "agy, no ruling": ("antigravity", [*ANSWERED, typed("how far are we?"), step("PLANNER_RESPONSE", "far")], {}, NO, False),
+    "agy, saved": ("antigravity", [*ANSWERED, typed(RULE), step("PLANNER_RESPONSE", "", "mcp_tabula_remember"), step("GENERIC", "saved"), step("PLANNER_RESPONSE", "ok")], {}, NEVER, False),
+    "agy, refused to save": ("antigravity", [*ANSWERED, typed(RULE), step("PLANNER_RESPONSE", "", "mcp_tabula_remember"), step("GENERIC", status="ERROR"), step("PLANNER_RESPONSE", "ok")], {}, YES, True),
+    "agy, judged at the end before": ("antigravity", [typed(RULE), step("PLANNER_RESPONSE", "ok"), step("SYSTEM_MESSAGE", "[Message]"), step("PLANNER_RESPONSE", "ok")], {}, NEVER, False),
+    "agy, has spoken already": ("antigravity", [typed(RULE), step("PLANNER_RESPONSE", "ok")], {"continuationActive": True}, NEVER, False),
+    "agy -p": ("antigravity", [typed(RULE), step("PLANNER_RESPONSE", "ok")], {"conversationId": "not typed", "rootConversationId": "not typed"}, NEVER, False),
+    "agy, a subagent": ("antigravity", [typed(RULE), step("PLANNER_RESPONSE", "ok")], {"rootConversationId": "another"}, NEVER, False),
+}
+
+
+def play_elsewhere(name):
+    program, records, more, stand_in, _ = ELSEWHERE[name]
+    folder = tempfile.mkdtemp()
+    try:
+        for file in ("ruling_saved.py", "tabula_hook.py"):
+            shutil.copy(os.path.join(HERE, file), folder)
+        path, own = os.path.join(folder, "t.jsonl"), os.path.join(folder, "brain", "c1")
+        os.makedirs(own)
+        with open(os.path.join(folder, "history.jsonl"), "w") as file:
+            file.write('{"display":"hello","conversationId":"c1"}\n')
+        with open(path, "w", encoding="utf-8", newline="\n") as file:
+            file.write("".join(json.dumps(record, separators=(",", ":")) + "\n" for record in records))
+        said = {"session_id": "s", "transcript_path": path} if program == "codex" else \
+            {"conversationId": "c1", "rootConversationId": "c1", "transcriptPath": path, "artifactDirectoryPath": own}
+        done = subprocess.run([sys.executable, "-c", START, folder, stand_in, program], input=json.dumps({**said, **more}).encode(), capture_output=True)
+        log = os.path.join(folder, "ruling_saved.log")
+        return done.returncode, done.stdout.decode(), done.stderr.decode(), os.path.exists(log) and open(log, encoding="utf-8").read()
+    finally:
+        shutil.rmtree(folder)
+
+
 def play(name):
     records, stand_in, _, _ = CASES[name]
     folder = tempfile.mkdtemp(prefix="ruling saved ü ")
@@ -130,6 +195,22 @@ class RulingSaved(unittest.TestCase):
                         self.assertNotIn("\n", err)
                         self.assertIn(words, log)
                         self.assertEqual(log.count("\n"), 1)
+
+    def test_codex_and_antigravity(self):
+        with ThreadPoolExecutor(16) as pool:
+            for name, (code, out, err, log) in zip(ELSEWHERE, pool.map(play_elsewhere, ELSEWHERE)):
+                program, *_, goes_on = ELSEWHERE[name]
+                with self.subTest(name):
+                    self.assertFalse(log)
+                    if not goes_on:
+                        self.assertEqual((code, out, err), (0, "", ""))
+                    elif program == "codex":
+                        self.assertEqual((code, out), (2, ""))
+                        self.assertIn(RULE, err)
+                    else:
+                        self.assertEqual((code, err), (0, ""))
+                        self.assertEqual(json.loads(out)["decision"], "continue")
+                        self.assertIn(RULE, json.loads(out)["reason"])
 
     def direct(self, given, wanted, **more):
         folder = tempfile.mkdtemp()

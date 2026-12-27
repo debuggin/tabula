@@ -1,4 +1,4 @@
-"""Runs the hook as Claude Code does, as a program of its own, against a server that answers what each test wants, or does harm.
+"""Runs the hook as Claude Code, Codex and Antigravity do, as a program of its own, against a server that answers what each test wants, or does harm.
 
 python deploy/hooks/test_tabula_hook.py    on any system; nothing outside a temporary folder is touched
 """
@@ -425,6 +425,118 @@ class Harm(HookTest):
         (self.folder / "tabula_hook.log").mkdir()
         self.answers(lambda handler: send(handler, b"", 500))
         self.assertIn("tabula: it answers with 500", self.message())
+
+
+class Elsewhere(HookTest):
+    """In Codex and Antigravity, with their own settings, transcripts and answers."""
+
+    def run_in(self, program, event, *records):
+        """What the agent is shown, after these records were added to the transcript."""
+        entry = {"url": f"http://127.0.0.1:{self.tabula.port}/mcp", "headers": {"Authorization": "Bearer t"}}
+        (self.folder / "config.toml").write_text(
+            f'[mcp_servers.tabula]\nurl = "{entry["url"]}"\nhttp_headers = {{ Authorization = "Bearer t" }}\n'
+        )
+        config = self.folder / ".gemini" / "config"
+        config.mkdir(parents=True, exist_ok=True)
+        servers = {"tabula": {"serverUrl": entry["url"], "headers": entry["headers"]}}
+        (config / "mcp_config.json").write_text(json.dumps({"mcpServers": servers}))
+        self.write(*records)
+        home = {"CODEX_HOME": str(self.folder), "USERPROFILE": str(self.folder), "HOME": str(self.folder)}
+        done = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", START, str(HOOK), str(self.limit), program],
+            input=json.dumps(event).encode(), capture_output=True, timeout=60, env={**os.environ, **home},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )  # fmt: skip
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        return json.loads(done.stdout) if done.stdout else ""
+
+    def write(self, *records):
+        with open(self.transcript, "a", encoding="utf-8") as file:
+            file.writelines(json.dumps(record, separators=(",", ":")) + "\n" for record in records)
+
+    def codex(self, name, *records, **more):
+        event = {"hook_event_name": name, "transcript_path": str(self.transcript), **more}
+        said = self.run_in("codex", event, *records)
+        if not said:
+            return ""
+        said = said["hookSpecificOutput"]
+        self.assertEqual(said["hookEventName"], name)
+        self.write({"type": "response_item", "payload": {"content": [{"text": said["additionalContext"]}]}})
+        return said["additionalContext"]
+
+    def antigravity(self, *records):
+        event = {"hookEventName": "PreInvocation", "transcriptPath": str(self.transcript)}
+        said = self.run_in("antigravity", event, *records)
+        if not said:
+            return ""
+        text = said["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.write({"source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": f"by a hook:\n{text}\n</SYSTEM_MESSAGE>"})
+        return text
+
+    def test_codex_at_a_message_an_act_and_a_compaction(self):
+        self.found = [(f"t-2222{c}", 0.9, f"the lamp {c}") for c in "3456"]
+        self.texts = {"t-22223": ("the lamp 3", None), "t-22228": ("new", None)}
+        self.assertIn("t-22225 | the lamp 5", self.codex("UserPromptSubmit", prompt="who may take the lamp?"))
+        self.assertEqual(self.codex("PreToolUse", tool_name="Bash", tool_input={"command": "git status"}), "")
+        shown = self.codex("PreToolUse", tool_name="Bash", tool_input={"command": "git branch -d lamp"}, agent_id="a7")
+        self.assertEqual(shown.splitlines()[1:], ["t-22226 | the lamp 6"])
+        self.codex("PreToolUse", tool_name="request_user_input_async", tool_input={"questions": [{"title": "The lamp?"}]})
+        self.assertEqual(self.tabula.asked[-1][1]["questions"], ["The lamp?"])
+
+        def call(tool, text, failed=False):
+            result = {"content": [{"type": "text", "text": text}], "isError": failed}
+            item = {"type": "McpToolCall", "server": "tabula", "tool": tool, "result": result}
+            return {"type": "event_msg", "payload": {"item": {**item, "status": "failed" if failed else "completed"}}}
+
+        shown = self.codex(
+            "SessionStart", call("remember", "saved t-22228 alpha"), call("remember", "t-22229", failed=True),
+            call("recall", "t-22223 0.80 alpha | the lamp 3"), {"type": "compacted", "payload": {}},
+        )  # fmt: skip
+        self.assertEqual(shown.splitlines()[1:], [
+            "Ruled since the compaction before:", "t-22228 | new",
+            "You had looked these up most often:", "t-22223 | the lamp 3",
+        ])  # fmt: skip
+        # What it was shown before the compaction it is shown again, but not what came after it.
+        shown = self.codex("UserPromptSubmit", prompt="who may take the lamp?")
+        self.assertEqual([line[:7] for line in shown.splitlines()[1:]], ["t-22224", "t-22225", "t-22226"])
+
+    def test_antigravity_before_the_model_is_asked(self):
+        def user(text):
+            return {"type": "USER_INPUT", "content": f"<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x"}
+
+        def answer(*calls):
+            return {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": name, "args": given} for name, given in calls]}
+
+        def done(text, status="DONE"):
+            return {"type": "GENERIC", "status": status, "content": text}
+
+        self.found = [(f"t-2222{c}", 0.9, f"the lamp {c}") for c in "345"]
+        self.texts = {"t-22223": ("the lamp 3", None), "t-22228": ("new", None)}
+        self.assertIn("t-22225 | the lamp 5", self.antigravity(user("who may take the lamp?")))
+        self.assertEqual(self.tabula.asked[-1][1]["questions"], ["who may take the lamp?"])
+        lazy = {"ServerName": "tabula", "ToolName": "recall"}
+        calls = answer(("mcp_tabula_remember", {}), ("mcp_tabula_change", {}), ("call_mcp_tool", lazy), ("read_file", {}))
+        answers = done("saved t-22228 alpha"), done("t-22229", "ERROR"), done("t-22223 0.80 | the lamp 3"), done("t-22227")
+        self.assertEqual(self.antigravity(calls, *answers), "", "nobody wrote anything")
+        # The compaction in the middle of the work comes after the hook, so the model answers once before the next one.
+        shown = self.antigravity({"type": "CHECKPOINT", "content": "# Resuming"}, answer(("read_file", {})), done("x"))
+        self.assertEqual(shown.splitlines()[1:], [
+            "Ruled since the compaction before:", "t-22228 | new",
+            "You had looked these up most often:", "t-22223 | the lamp 3",
+        ])  # fmt: skip
+        self.assertEqual(self.antigravity(), "", "said once")
+        message = "[Message] timestamp=1 sender=a priority=HIGH content=The lamp hangs\n</SYSTEM_MESSAGE>"
+        self.antigravity(answer(), {"type": "SYSTEM_MESSAGE", "content": message})
+        self.assertEqual(self.tabula.asked[-1][1]["questions"], ["The lamp hangs"])
+
+    def test_down(self):
+        self.tabula.close()
+        self.assertIn("tabula: ", self.codex("UserPromptSubmit", prompt="who may take the lamp?"))
+        self.assertEqual(self.codex("UserPromptSubmit", prompt="who may take the lamp?"), "", "said once")
+        self.assertEqual(len(self.log()), 1)
+        self.transcript.write_text("")
+        written = {"type": "USER_INPUT", "content": "<USER_REQUEST>\nthe lamp?\n</USER_REQUEST>"}
+        self.assertIn("tabula: ", self.antigravity(written))
 
 
 if __name__ == "__main__":

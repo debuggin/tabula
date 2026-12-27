@@ -53,5 +53,27 @@
         ]
       }
     ]
+  },
+  "Codex": {
+    "PreToolUse": [
+      { "matcher": "Bash|request_user_input_async", "hooks": [{ "type": "command", "command": "{python} -I -S \"{hooks}/tabula_hook.py\" codex", "timeout": 10 }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "{python} -I -S \"{hooks}/tabula_hook.py\" codex", "timeout": 10 }] }
+    ],
+    "SessionStart": [
+      { "matcher": "compact", "hooks": [{ "type": "command", "command": "{python} -I -S \"{hooks}/tabula_hook.py\" codex", "timeout": 10 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "{python} \"{hooks}/ruling_saved.py\" codex", "timeout": 60 }] }
+    ]
+  },
+  "Antigravity": {
+    "PreInvocation": [
+      { "type": "command", "command": "{python} -I -S \"{hooks}/tabula_hook.py\" antigravity", "timeout": 10 }
+    ],
+    "Stop": [
+      { "type": "command", "command": "{python} \"{hooks}/ruling_saved.py\" antigravity", "timeout": 60 }
+    ]
   }
 }

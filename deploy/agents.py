@@ -5,8 +5,8 @@
 show says what put would change; put changes it and then asks; out takes all that is of NAME out; ask makes each agent
 call TOOL, one that only reads, with ARGUMENTS (JSON). FOLDER has hooks.json, with the hooks that go
 into the settings of each agent; below "Earlier programs" it names the programs that hooks of an older version started,
-and those hooks go with their programs. TOKEN and READING_TOKEN are files: Claude Code gets the token in the first,
-Codex and Antigravity that in the second. It goes into the agent's own settings, so that nothing has to be set in the
+and those hooks go with their programs. TOKEN and READING_TOKEN are files: Claude Code and Codex get the token in the
+first, Antigravity that in the second. It goes into the agent's own settings, so that nothing has to be set in the
 environment, which is done in another way on every system. REPLACED is a server whose entries go.
 
 It knows no server by itself, so any server that is reached over HTTP is put in with the same file. Each entry is cut
@@ -479,7 +479,7 @@ def agents(server, replaced):
         say("Claude Code: not on this machine")
     if program := shutil.which("codex"):
         folder = HOME / ".codex"
-        files = [(folder / "config.toml", Codex(server.url, headers(server.reading)))]
+        files = [(folder / "config.toml", Codex(server.url, headers(server.token)))]
         files += hooks("Codex", Hooks, folder / "hooks.json")
         if server.hooks("Codex", server.name, folder):
             say("Codex: runs a new or changed hook only after you have looked at it there with /hooks")

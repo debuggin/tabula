@@ -1,4 +1,5 @@
-"""Claude Code runs this in the background when a turn has ended (hook Stop, asyncRewake).
+"""Claude Code runs this in the background when a turn has ended (hook Stop, asyncRewake); Codex and Antigravity, named by
+the last argument, have no such way and wait for it.
 
 It takes what the user wrote since the turn before ended. Did they rule something, and was nothing saved,
 it ends with 2 and Claude Code wakes the agent with the line it wrote. Otherwise it is silent.
@@ -13,6 +14,7 @@ import tempfile
 import time
 
 SAVES = re.compile(r"mcp__.*tabula.*__(remember|change)$")
+PROGRAM = sys.argv[-1] if sys.argv[-1] in ("codex", "antigravity") else "claude"
 TURN_ENDED = ("stop_hook_summary", "turn_duration")
 PASTED = re.compile(r"<pasted_content[\s\S]*?</pasted_content[^>]*>")
 MODEL = "sonnet"
@@ -103,6 +105,50 @@ def turn(path, prompt):
     return messages, saved
 
 
+def typed(said, first):
+    """Whether a person writes in this session of Codex or Antigravity, and no agent started it."""
+    if PROGRAM == "codex":
+        # Claude Code is named here when its plugin for Codex started the session.
+        return first.get("originator") not in ("codex_exec", "Claude Code") and not isinstance(first.get("source"), dict)
+    if said["rootConversationId"] != said["conversationId"]:
+        return False
+    # The command line keeps here what is typed into it, and nothing of agy -p. The app has no such file.
+    typed_in = os.path.join(said["artifactDirectoryPath"], "..", "..", "history.jsonl")
+    if not os.path.exists(typed_in):
+        return True
+    with open(typed_in, "rb") as file:
+        return said["conversationId"].encode() in file.read()
+
+
+def turn_elsewhere(said):
+    """What turn gives, from a transcript of Codex or Antigravity."""
+    import tabula_hook
+
+    with open(tabula_hook.transcript_of(said), "rb") as file:
+        rows = tabula_hook.rows_of(file.read())
+    if not typed(said, rows[0].get("payload") or {}):
+        return [], False
+    before, messages, now, ended = "", [], [], False
+    for row in rows:
+        payload = row.get("payload") or {}
+        item = payload.get("item") or {}
+        kind = item.get("type") or payload.get("type") or row.get("type")
+        if ended and kind in ("UserMessage", "USER_INPUT", "SYSTEM_MESSAGE"):
+            messages, now, ended = [], [], False
+        now.append(row)
+        if kind == "UserMessage":
+            messages.append((before, tabula_hook.text_of(item.get("content"))))
+        if kind == "USER_INPUT" and (found := tabula_hook.WRITTEN.search(row.get("content") or "")):
+            messages.append((before, found[1] or ""))
+        if kind == "AgentMessage":
+            before = tabula_hook.text_of(item.get("content"))
+        if kind == "PLANNER_RESPONSE":
+            before = row.get("content") or before
+        ended = ended or kind == "task_complete" or kind == "PLANNER_RESPONSE" and not row.get("tool_calls")
+    saved = any(tool in ("remember", "change") for tool, _ in tabula_hook.answered(now))
+    return [(agent, text) for agent, text in messages if words(text)], saved
+
+
 def ruling(messages):
     """The user's own words that are the ruling, or None."""
     asked = "\n\n".join((f"THE AGENT, BEFORE:\n{said[-600:]}\n\n" if said else "") + f"THE OWNER:\n{text}" for said, text in messages)
@@ -140,10 +186,12 @@ def main():
     messages, session = [], "?"
     try:
         said = json.loads(sys.stdin.buffer.read())
-        session = said.get("session_id")
-        if not os.path.exists(said["transcript_path"]):  # a session that keeps no transcript has no person at the keys
+        session = said.get("session_id") or said.get("conversationId")
+        if said.get("continuationActive") or PROGRAM == "codex" and said.get("stop_hook_active"):  # it has spoken already
             return 0
-        messages, saved = turn(said["transcript_path"], said["prompt_id"])
+        if not os.path.exists(said.get("transcript_path") or said["transcriptPath"]):  # a session that keeps no transcript has no person at the keys
+            return 0
+        messages, saved = turn(said["transcript_path"], said["prompt_id"]) if PROGRAM == "claude" else turn_elsewhere(said)
         if not messages or saved:
             return 0
         found = ruling(messages)
@@ -158,6 +206,9 @@ def main():
             return 0
         theirs = short(" / ".join(text for _, text in messages))
         line = f'Whether the user ruled something could not be asked ({cause[:200]}). If this holds a ruling, save it in tabula: "{theirs}"'
+    if PROGRAM == "antigravity":
+        print(json.dumps({"decision": "continue", "reason": line}))
+        return 0
     sys.stderr.buffer.write(line.encode("utf-8", "replace"))
     return 2
 
