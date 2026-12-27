@@ -3,7 +3,8 @@
 Tabula is a long-term memory for AI agents. It keeps what was decided, ruled and learned, and finds it again by what it
 means, in the next session as well as in this one, for every agent you run. It is one server over
 [MCP](https://modelcontextprotocol.io) with seven tools and one SQLite file. The models it needs run on your own
-processor, and the server sends no text anywhere.
+processor, and the server sends no text anywhere. If all that your agents have to know fits into the file they read at the
+start anyway, keep it there; you don't need this.
 
 A *tabula* was the wax tablet you wrote on in Rome, and when something no longer held you smoothed it over with the blunt
 end of the pen. Ours works like that, except that it remembers what was there before.
