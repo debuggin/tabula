@@ -11,13 +11,10 @@ of the stylus. Ours works the same way, except that it remembers what was there 
 
 ## Start it
 
-You need Docker, Git and a shell, on Linux or in WSL, and some disk space: the image takes up 6 GB, most of it a model that
-checks each memory before it is saved. You also need a clone of [Pensum](https://github.com/debuggin/pensum), our task
-tracker for the same agents, next to this one, because the installer that connects either server to your agents lives
-there. You don't have to run Pensum itself.
+You need Docker, Git and a shell, on Linux or in WSL, and some disk space: the image takes up 6 GB, most of it a model
+that checks each memory before it is saved.
 
 ```sh
-git clone https://github.com/debuggin/pensum.git
 git clone https://github.com/debuggin/tabula.git && cd tabula
 
 export TABULA_CREDENTIALS=~/tabula-credentials          # outside any repository

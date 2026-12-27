@@ -72,12 +72,20 @@ sh install.sh ask        # only has each agent call
 sh install.sh out        # takes it out again
 ```
 
-The program behind this script is `deploy/agents.py` from [Pensum](https://github.com/debuggin/pensum), so you need a clone
-of Pensum next to this one, at `../pensum` as seen from the root of this repository. Without it, `install.sh` stops and
-prints the path it expected.
-[Pensum's documentation](https://github.com/debuggin/pensum/blob/main/deploy/README.md#put-it-into-the-agents) says which
-agents it finds, which files it changes, and how to have it replace another server. Claude Code gets the token for every
-tool; Codex and Antigravity get the read-only one.
+The script works on Linux, macOS and Windows (in Git Bash) and needs Python 3.11 or newer. It finds Codex, Antigravity
+and every Claude Code account (`~/.claude` and `~/.claude-<name>`), and tells you which of these agents it did not find.
+`put` and `ask` start each agent once and send it a small request, using the account it is logged in with. Claude Code
+gets the token for every tool; Codex and Antigravity get the read-only one.
+
+The server and its token are written into each agent's own settings: `.claude.json` and `settings.json` for Claude Code,
+`~/.codex/config.toml` for Codex and `~/.gemini/config/mcp_config.json` for Antigravity. Everything else in these files
+is left as it was, and if the script doesn't recognise the structure of a file, it leaves that file alone and says why.
+Before changing a file for the first time it saves a copy as `<file>.before-tabula`, which `out` deletes once the file
+is back to its original content.
+
+Run `put` again whenever the token changes, and restart sessions that are already running so that they pick up the
+change. If this server replaces another MCP server, `sh install.sh put <name of that server>` also removes that server's
+entries.
 
 Claude Code also gets two hooks, defined in `hooks.json`. One tells the server before each call whether it comes from a main
 agent, as explained under [Who is calling](../README.md#who-is-calling).
@@ -121,10 +129,9 @@ systemctl enable --now tabula-backup@<user>.timer
 systemctl start tabula-backup@<user>.service          # one now
 ```
 
-If you set `TABULA_BACKUP_SECOND` in that file, the same timer can back up another store too. The command runs after each
-backup, whether or not that backup succeeded, and the log says `second command OK` or `second command FAILED`. If the command
-fails, the Tabula backup is still valid, but the run counts as failed. For Pensum, the command is
-`PENSUM_BACKUPS=<folder> sh <clone of Pensum>/deploy/backup.sh`.
+If you set `TABULA_BACKUP_SECOND` in that file to a command of your own, the timer runs it after each backup, whether or
+not that backup succeeded, and the log says `second command OK` or `second command FAILED`. If the command fails, the
+Tabula backup is still valid, but the run counts as failed.
 
 ## Restore
 
