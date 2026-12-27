@@ -4,16 +4,19 @@
 
 show says what put would change; put changes it and then asks; out takes all that is of NAME out; ask makes each agent
 call TOOL, one that only reads, with ARGUMENTS (JSON). FOLDER has hooks.json, with the hooks that go
-into the settings of each agent. TOKEN and READING_TOKEN are files: Claude Code gets the token in the first,
+into the settings of each agent; below "Earlier programs" it names the programs that hooks of an older version started,
+and those hooks go with their programs. TOKEN and READING_TOKEN are files: Claude Code gets the token in the first,
 Codex and Antigravity that in the second. It goes into the agent's own settings, so that nothing has to be set in the
 environment, which is done in another way on every system. REPLACED is a server whose entries go.
 
 It knows no server by itself, so any server that is reached over HTTP is put in with the same file. Each entry is cut
 into the text of its file or out of it, and before anything is written both texts are read and compared: all but the
-entry has to be the same. The file as it was before the first change is kept beside it until out has brought it back.
+entry has to be the same. The file as it was before the first change is kept beside it until out. Others that are put in
+with this file keep such copies too, and what changes in the file changes in theirs, so that no token outlives its server.
 """
 
 import difflib
+import glob
 import json
 import os
 import re
@@ -220,19 +223,33 @@ class Hooks:
     read = staticmethod(json.loads)
     empty = "{}"
 
-    def __init__(self, hooks):
-        self.hooks = hooks
+    def __init__(self, hooks, earlier=()):
+        self.hooks, self.earlier = hooks, earlier
 
     @staticmethod
     def sign(entry):
         """By what an entry is known again when its address or its token has changed."""
         does = []
-        for one in entry["hooks"]:
+        for one in entry.get("hooks", []):
             # Of a command its program file: the first word that is no option of the interpreter.
             words = [word for word in one.get("args", []) if not word.startswith("-")]
-            what = one.get("url") or (words[0] if words else one["command"])
+            # A hook of somebody else may be of a type that has neither.
+            what = one.get("url") or (words[0] if words else one.get("command", ""))
             does.append((one.get("type"), re.split(r"[/\\]", what)[-1]))
         return entry.get("matcher"), does
+
+    def outdated(self, entry):
+        """Whether all that it does is to start programs of an older version."""
+        does = self.sign(entry)[1]
+        return bool(does) and all(program in self.earlier for _, program in does)
+
+    def take_outdated(self, text):
+        for event, entries in self.read(text).get("hooks", {}).items():
+            # The last first, so that the numbers of the others stay.
+            for number in reversed(range(len(entries))):
+                if self.outdated(entries[number]):
+                    text = take_out(text, text.index("{"), ["hooks", event, number])
+        return text
 
     def at(self, text, event, entry):
         there = self.read(text).get("hooks", {}).get(event, [])
@@ -246,9 +263,10 @@ class Hooks:
             number, _ = self.at(text, event, entry)
             if number is not None:
                 text = take_out(text, text.index("{"), ["hooks", event, number])
-        return text
+        return self.take_outdated(text)
 
     def put(self, text, name):
+        text = self.take_outdated(text)
         for event, entry in self.each(name):
             number, there = self.at(text, event, entry)
             if there != entry:
@@ -373,9 +391,9 @@ def without(kind, text, names):
     if isinstance(kind, Named):
         return {name: hooks for name, hooks in said.items() if name not in names}
     if isinstance(kind, Hooks):
-        for event, entry in [one for name in names for one in kind.each(name)]:
-            there = said.setdefault("hooks", {}).setdefault(event, [])
-            there[:] = [one for one in there if kind.sign(one) != kind.sign(entry)]
+        ours = [(event, kind.sign(entry)) for name in names for event, entry in kind.each(name)]
+        for event, there in list(said.get("hooks", {}).items()):
+            there[:] = [one for one in there if (event, kind.sign(one)) not in ours and not kind.outdated(one)]
             clean(said, "hooks", event)
         return said
     servers = "mcp_servers" if isinstance(kind, Codex) else "mcpServers"
@@ -429,9 +447,12 @@ def agents(server, replaced):
     def hooks(agent, kind, file):
         if not server.hooks(agent, server.name, file.parent):
             return []
-        # The programs first: a hook whose program is missing would fail at each event.
+        # The programs first: a hook whose program is missing would fail at each event. One that no hook starts any more
+        # is put in without a line, so it goes.
         programs = [(file.parent / "hooks" / name, Whole(text)) for name, text in server.programs(agent)]
-        return [*programs, (file, kind(lambda name: server.hooks(agent, name, file.parent)))]
+        earlier = [(file.parent / "hooks" / name, Whole("")) for name in server.earlier]
+        more = [server.earlier] if kind is Hooks else []
+        return [*programs, (file, kind(lambda name: server.hooks(agent, name, file.parent), *more)), *earlier]
 
     def headers(token):
         return {"Authorization": f"Bearer {token}"}
@@ -560,6 +581,7 @@ class Server:
         keep_secret(self.reading)
         self.folder = Path(folder)
         self.wanted = json.loads((self.folder / "hooks.json").read_text("utf-8"))
+        self.earlier = self.wanted.pop("Earlier programs", [])
         self.prompt = (
             f"Call the tool {tool} of the MCP server {name} once, with exactly these arguments: {arguments} "
             "Call nothing else, and end with the first line of its answer."
@@ -621,6 +643,18 @@ def show(path, kind, old, new):
         say("  ..." if line.startswith("@@") else f"  {line}")
 
 
+def write(path, text, server, mode_of=None):
+    """In one step, so that nobody ever reads half a file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fresh = path.with_name(f"{path.name}.new-{server.name}")
+    fresh.write_bytes(text.encode("utf-8"))
+    if mode_of:
+        shutil.copymode(mode_of, fresh)
+    if server.token in text or server.reading in text:
+        fresh.chmod(0o600)
+    os.replace(fresh, path)
+
+
 def change(act, path, kind, server, replaced):
     """Says what changes in the file, and changes it unless it is only to be shown. False when nothing does."""
     path = Path(os.path.realpath(path))
@@ -629,48 +663,63 @@ def change(act, path, kind, server, replaced):
     names = [name for name in (server.name, replaced) if name]
     # In a project's own file nothing is put.
     in_project = isinstance(kind, Servers) and not kind.entry
-    try:
+
+    def changed(old, put):
         new = old
         for name in names:
             if name == replaced or (act == "out" and not in_project):
                 new = kind.take(new, name)
-        if act != "out" and not in_project:
+        if put:
             new = kind.put(new, server.name)
         if without(kind, old, names) != without(kind, new, names):
             raise Wrong("more than the entry would change")
-    except (ValueError, LookupError, AttributeError, TypeError, StopIteration, Wrong) as e:
-        raise Wrong(f"{path}: left as it is, its form is not one that is known here: {e!r}") from e
-    if new == old:
-        return False
-    show(path, kind, old, new)
-    if act == "show":
-        return True
-    # A project's file may hold a token, so the copy of it does not stay in the project.
+        return new
+
     kept = path.with_name(f"{path.name}.before-{server.name}")
     if in_project:
+        # A project's file may hold a token, so the copy of it does not stay in the project.
         kept = HOME / ".claude" / (re.sub(r"\W", "-", str(path.parent)) + kept.name)
-    if new == kind.empty and not kept.exists():
-        # It was made here.
+    others = {}
+    at = path
+    try:
+        new = changed(old, act != "out" and not in_project)
+        if not in_project and not isinstance(kind, Whole):
+            for at in sorted(path.parent.glob(glob.escape(path.name) + ".before-*")):
+                if at != kept:
+                    said = at.read_bytes().decode("utf-8")
+                    # What came after that copy was made is not put into it.
+                    others[at] = said, changed(said, act != "out" and kind.take(said, server.name) != said)
+    except (ValueError, LookupError, AttributeError, TypeError, StopIteration, Wrong) as e:
+        raise Wrong(f"{at}: left as it is, its form is not one that is known here: {e!r}") from e
+    if new != old:
+        show(path, kind, old, new)
+    if act == "show":
+        return new != old
+    # Without a copy of its own the file was made here.
+    made_here = not kept.exists()
+    if new != old and there and made_here and act == "put" and not isinstance(kind, Whole):
+        shutil.copy2(path, kept)
+    if new != old and new == kind.empty and (made_here or in_project):
         path.unlink()
         if isinstance(kind, Whole):
             for folder in path.parents:
                 if folder.name.startswith(".claude") or any(folder.iterdir()):
                     break
                 folder.rmdir()
-        return True
-    if there and not kept.exists() and not isinstance(kind, Whole):
-        shutil.copy2(path, kept)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fresh = path.with_name(f"{path.name}.new-{server.name}")
-    fresh.write_bytes(new.encode("utf-8"))
-    if there:
-        shutil.copymode(path, fresh)
-    if server.token in new or server.reading in new:
-        fresh.chmod(0o600)
-    os.replace(fresh, path)
-    if act == "out" and kept.exists() and kept.read_bytes() == path.read_bytes():
+    elif new != old:
+        write(path, new, server, path if there else None)
+    for copy, (said, now) in others.items():
+        if now == said:
+            continue
+        if now == kind.empty and act == "out" and made_here:
+            # There was no file before the one that was made here, so whoever comes last takes the file away.
+            copy.unlink()
+        else:
+            write(copy, now, server, copy)
+    if act == "out" and not in_project and kept.exists():
         kept.unlink()
-    return True
+        say(f"{kept}: the copy goes")
+    return new != old or act == "out" and not made_here
 
 
 def main():
@@ -680,9 +729,17 @@ def main():
     server, replaced = Server(*given[:7]), "".join(given[7:])
     found = list(agents(server, replaced))
     if act != "ask":
-        # What is taken out goes in the other order: a hook before its program.
-        files = [file for agent in found for file in (agent.files[::-1] if act == "out" else agent.files)]
+        files = [file for agent in found for file in agent.files]
+        if act == "out":
+            # A hook goes before its program.
+            files.sort(key=lambda file: isinstance(file[1], Whole))
         changed = [change(act, *file, server, replaced) for file in files]
+        if act == "out":
+            # Those of the projects' own files, which only put knows.
+            for copy in (HOME / ".claude").glob(f"*.mcp.json.before-{server.name}"):
+                copy.unlink()
+                say(f"{copy}: the copy goes")
+                changed.append(True)
         if not any(changed):
             say("nothing to change")
         elif act == "show":

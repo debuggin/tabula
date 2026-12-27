@@ -80,17 +80,36 @@ gets the token for every tool; Codex and Antigravity get the read-only one.
 The server and its token are written into each agent's own settings: `.claude.json` and `settings.json` for Claude Code,
 `~/.codex/config.toml` for Codex and `~/.gemini/config/mcp_config.json` for Antigravity. Everything else in these files
 is left as it was, and if the script doesn't recognise the structure of a file, it leaves that file alone and says why.
-Before changing a file for the first time it saves a copy as `<file>.before-tabula`, which `out` deletes once the file
-is back to its original content.
+
+Before changing a file for the first time it saves a copy as `<file>.before-tabula`. `out` takes the entries out of the
+file and then deletes the copy, even if the file has been changed by others in the meantime. If other servers were
+installed with the same installer, their copies may contain Tabula's entries as well; the script updates or removes
+those too, so no old token stays behind in a copy.
 
 Run `put` again whenever the token changes, and restart sessions that are already running so that they pick up the
 change. If this server replaces another MCP server, `sh install.sh put <name of that server>` also removes that server's
-entries.
+entries; `out` does not bring them back.
 
-Claude Code also gets two hooks, defined in `hooks.json`. One tells the server before each call whether it comes from a main
-agent, as explained under [Who is calling](../README.md#who-is-calling).
+Claude Code also gets three hooks, defined in `hooks.json`. One tells the server before each call whether it comes from
+a main agent, as explained under [Who is calling](../README.md#who-is-calling).
 
-The other, `hooks/ruling_saved.py`, runs in the background at the end of each turn. If the user wrote something during the
+The second, `hooks/tabula_hook.py`, shows an agent the memories it needs at that moment and doesn't already have in its
+context, one line each, so that it can read the ones that matter:
+
+| When | What the agent is shown |
+|---|---|
+| After its context has been compacted | The memories it saved or changed since the previous compaction, and those it had looked up most often, each as it stands today |
+| When the user sends a message | Up to three closely related memories |
+| Before it instructs another agent, asks the user a question, or changes something with `git`, `rm`, `docker` or `taskkill` | Up to three closely related memories |
+
+When there is nothing to show, the hook stays silent. It stores nothing of its own: what the agent has already seen
+comes from the conversation's transcript, and the address, the token and the project come from Claude Code's settings,
+where the project's `.mcp.json` takes precedence over your user settings. It gives Tabula 0.2 seconds to answer, or
+three seconds after a compaction. If the answer doesn't arrive in time, the agent sees one line with the cause and
+carries on; the cause is also written to `tabula_hook.log` in the settings folder. To test the hook, run
+`python hooks/test_tabula_hook.py`.
+
+The third, `hooks/ruling_saved.py`, runs in the background at the end of each turn. If the user wrote something during the
 turn that sounds like a ruling and nothing was saved, it wakes the agent once and quotes those words. To decide, it asks a
 Claude model through `claude -p` on the same account, which means that what the user wrote in that turn is sent to Claude a
 second time. Nothing waits for this hook, and it does nothing for agents that no person writes to. If the model gives no

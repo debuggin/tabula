@@ -192,8 +192,10 @@ user say it. Codex and Antigravity identify main agents and subagents on their o
 server just before each call; without that hook, reading works but every change is refused. `install.sh` sets up the hook. It
 gives Claude Code the first token, and Codex and Antigravity the second.
 
-It also installs a second hook in Claude Code, which wakes the agent when the user seems to have made a ruling and nothing
-was saved. To judge that, it sends what the user wrote in that turn to a Claude model on your own account.
+It also installs two other hooks in Claude Code. One shows an agent the memories that matter at that moment and that it
+doesn't already have in its context: after its context has been compacted, when the user sends a message, and before it
+changes something. The other wakes the agent when the user seems to have made a ruling and nothing was saved. To judge
+that, it sends what the user wrote in that turn to a Claude model on your own account.
 [deploy/README.md](deploy/README.md#put-it-into-the-agents) has the details.
 
 ## Settings

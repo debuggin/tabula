@@ -11,6 +11,36 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "Agent|SendMessage|AskUserQuestion",
+        "hooks": [
+          { "type": "command", "command": "{python}", "args": ["-I", "-S", "{hooks}/tabula_hook.py"], "timeout": 10 }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "if": "Bash(git *)", "command": "{python}", "args": ["-I", "-S", "{hooks}/tabula_hook.py"], "timeout": 10 },
+          { "type": "command", "if": "Bash(rm *)", "command": "{python}", "args": ["-I", "-S", "{hooks}/tabula_hook.py"], "timeout": 10 },
+          { "type": "command", "if": "Bash(docker *)", "command": "{python}", "args": ["-I", "-S", "{hooks}/tabula_hook.py"], "timeout": 10 },
+          { "type": "command", "if": "Bash(taskkill *)", "command": "{python}", "args": ["-I", "-S", "{hooks}/tabula_hook.py"], "timeout": 10 }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "{python}", "args": ["-I", "-S", "{hooks}/tabula_hook.py"], "timeout": 10 }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          { "type": "command", "command": "{python}", "args": ["-I", "-S", "{hooks}/tabula_hook.py"], "timeout": 10 }
+        ]
       }
     ],
     "Stop": [
