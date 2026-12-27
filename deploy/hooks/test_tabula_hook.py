@@ -151,11 +151,13 @@ class HookTest(unittest.TestCase):
 
 
 class Ordinary(HookTest):
-    def test_the_nearest_three_and_nothing_far(self):
-        self.found = [(f"t-2222{c}", 0.5, "x" * 300) for c in "345678"] + [("t-22229", 0.49, "far")]
+    def test_the_nearest_three_however_near(self):
+        self.found = [(f"t-2222{c}", 0.3, "x" * 300) for c in "345678"]
         lines = self.message().splitlines()
         self.assertEqual(lines, ["Rulings on this, in tabula:"] + [f"t-2222{c} | {'x' * 300}" for c in "345"])
-        self.found = [("t-33333", 0.49, "far")]
+        self.found = [("t-33333", 0.05, "far")]
+        self.assertIn("t-33333 | far", self.message())
+        self.found = []
         self.assertEqual(self.message(), "")
 
     def test_what_was_shown_before_is_shown_again(self):

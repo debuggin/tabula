@@ -3,7 +3,7 @@
 It shows what the agent does not have in view, and says nothing when there is nothing:
 - after a compaction: what was ruled since the compaction before, and the memories the agent had looked up most often,
   each as it holds today;
-- at a message, and before an act that changes something: the rulings near it, also when they were shown before.
+- at a message, and before an act that changes something: the three rulings nearest to it, also when they were shown before.
 
 What the agent has in view it takes from the transcript, so it keeps nothing itself. Where tabula is, it takes from the
 settings of Claude Code, where it stands anyway. Whatever goes wrong, the agent works on: the hook says so in one line, once,
@@ -21,9 +21,8 @@ import time
 STARTED = time.monotonic()
 # Seconds for all that is asked of tabula; Claude Code ends a hook after the ten that hooks.json gives it.
 TIME = 8.0
-# From this likeness on a ruling is shown.
-NEAR_ENOUGH = 0.5
-# At most so many rulings at a message or an act, the nearest first: a wall of text is read by nobody.
+# So many rulings at a message or an act, the nearest first, however near: a least likeness kept the right one out more
+# often than a wrong one, and a wall of text is read by nobody.
 LINES = 3
 # Tabula takes no longer memory; what is longer is no answer of its.
 LONGEST = 720
@@ -210,12 +209,12 @@ def excerpt(text, length=EXCERPT):
 
 
 def near(tabula, text):
-    """Rulings that are near this text, also when they were shown before: what was said long ago is easily lost sight of."""
+    """The rulings nearest to this text, also when they were shown before: what was said long ago is easily lost sight of."""
     question = " ".join(text.split())
     if not question:
         return []
     found = FOUND.findall(tabula.call("recall", questions=[question]))
-    return [f"{memory} | {excerpt(first, LONGEST)}" for memory, likeness, first in found if float(likeness) >= NEAR_ENOUGH]
+    return [f"{memory} | {excerpt(first, LONGEST)}" for memory, _, first in found]
 
 
 def rulings_on(event, text, view):
