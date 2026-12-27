@@ -74,8 +74,10 @@ impl Notes {
 
     /// Which agent calls, by the `_meta` of its call.
     pub async fn agent(&self, meta: &Value) -> Agent {
-        let started_by_another =
-            meta["x-codex-turn-metadata"]["parent_thread_id"].is_string() || meta["antigravity.google/parent_conversation_id"].is_string();
+        let codex = &meta["x-codex-turn-metadata"];
+        let started_by_another = codex["parent_thread_id"].is_string()
+            || codex["turn_trigger"] == "exec"
+            || meta["antigravity.google/parent_conversation_id"].is_string();
         let subagent = match meta["claudecode/toolUseId"].as_str() {
             Some(call) => self.find(call).await,
             None => Some(started_by_another),
@@ -154,6 +156,8 @@ mod tests {
             (json!({"claudecode/toolUseId": "c"}), Agent::NotTold),
             (json!({"x-codex-turn-metadata": {"thread_id": "1"}}), Agent::Main),
             (json!({"x-codex-turn-metadata": {"thread_id": "2", "parent_thread_id": "1"}}), Agent::Sub),
+            (json!({"x-codex-turn-metadata": {"thread_id": "3", "turn_trigger": "user"}}), Agent::Main),
+            (json!({"x-codex-turn-metadata": {"thread_id": "4", "turn_trigger": "exec"}}), Agent::Sub),
             (json!({"antigravity.google/conversation_id": "1"}), Agent::Main),
             (json!({"antigravity.google/conversation_id": "2", "antigravity.google/parent_conversation_id": "1"}), Agent::Sub),
             (Value::Null, Agent::Main),
