@@ -238,16 +238,20 @@ class Hooks:
             does.append((one.get("type"), re.split(r"[/\\]", what)[-1]))
         return entry.get("matcher"), does
 
-    def outdated(self, entry):
-        """Whether all that it does is to start programs of an older version."""
+    def outdated(self, event, entry, name):
+        """Whether all that it does is to start our programs, of today or of an older version, at a moment at which
+        today's hooks don't."""
         does = self.sign(entry)[1]
-        return bool(does) and all(program in self.earlier for _, program in does)
+        today = [(at, self.sign(one)) for at, one in self.each(name)]
+        ours = [program for _, (_, all_of_it) in today for kind, program in all_of_it if kind == "command"]
+        started = bool(does) and all(program in (*self.earlier, *ours) for _, program in does)
+        return started and (event, self.sign(entry)) not in today
 
-    def take_outdated(self, text):
+    def take_outdated(self, text, name):
         for event, entries in self.read(text).get("hooks", {}).items():
             # The last first, so that the numbers of the others stay.
             for number in reversed(range(len(entries))):
-                if self.outdated(entries[number]):
+                if self.outdated(event, entries[number], name):
                     text = take_out(text, text.index("{"), ["hooks", event, number])
         return text
 
@@ -263,10 +267,10 @@ class Hooks:
             number, _ = self.at(text, event, entry)
             if number is not None:
                 text = take_out(text, text.index("{"), ["hooks", event, number])
-        return self.take_outdated(text)
+        return self.take_outdated(text, name)
 
     def put(self, text, name):
-        text = self.take_outdated(text)
+        text = self.take_outdated(text, name)
         for event, entry in self.each(name):
             number, there = self.at(text, event, entry)
             if there != entry:
@@ -393,7 +397,7 @@ def without(kind, text, names):
     if isinstance(kind, Hooks):
         ours = [(event, kind.sign(entry)) for name in names for event, entry in kind.each(name)]
         for event, there in list(said.get("hooks", {}).items()):
-            there[:] = [one for one in there if (event, kind.sign(one)) not in ours and not kind.outdated(one)]
+            there[:] = [one for one in there if (event, kind.sign(one)) not in ours and not kind.outdated(event, one, names[0])]
             clean(said, "hooks", event)
         return said
     servers = "mcp_servers" if isinstance(kind, Codex) else "mcpServers"

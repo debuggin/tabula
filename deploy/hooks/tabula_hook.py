@@ -25,7 +25,9 @@ TIME = 8.0
 NEAR_ENOUGH = 0.5
 # At most so many rulings at a message or an act, the nearest first: a wall of text is read by nobody.
 LINES = 3
-# So much of each memory from its start; the agent chooses which to read.
+# Tabula takes no longer memory; what is longer is no answer of its.
+LONGEST = 720
+# After a compaction so much of each memory from its start, so that all find room.
 EXCERPT = 100
 # Claude Code puts a text of more than 10,000 characters into a file and shows only its beginning.
 MOST = 9000
@@ -213,7 +215,7 @@ def near(tabula, text):
     if not question:
         return []
     found = FOUND.findall(tabula.call("recall", questions=[question]))
-    return [f"{memory} | {excerpt(first)}" for memory, likeness, first in found if float(likeness) >= NEAR_ENOUGH]
+    return [f"{memory} | {excerpt(first, LONGEST)}" for memory, likeness, first in found if float(likeness) >= NEAR_ENOUGH]
 
 
 def rulings_on(event, text, view):
