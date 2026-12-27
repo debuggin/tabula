@@ -107,7 +107,7 @@ impl Agent {
                 "Nothing was changed: only the main agent changes memories, and Claude Code does not say by itself which \
                  agent calls. In its settings.json the entry for this server is missing under hooks, PreToolUse: matcher \
                  \"mcp__<its name>__.*\", type \"http\", url of this server with /caller in place of /mcp, and its token. \
-                 The README has it whole. Tell the user; what only reads works without it.",
+                 deploy/install.sh of Tabula puts it there. Tell the user; what only reads works without it.",
             ),
         }
     }
