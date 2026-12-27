@@ -3,13 +3,14 @@
 It shows what the agent does not have in view, and says nothing when there is nothing:
 - after a compaction: what was ruled since the compaction before, and the memories the agent had looked up most often,
   each as it holds today;
-- at a message, and before an act that changes something: the three rulings nearest to it, also when they were shown before.
+- at a message, and before an act that changes something: the three rulings nearest to it that it has not read since.
 
 What the agent has in view it takes from the transcript, so it keeps nothing itself. Where tabula is, it takes from the
 settings of Claude Code, where it stands anyway. Whatever goes wrong, the agent works on: the hook says so in one line, once,
 and writes the cause to tabula_hook.log in the settings folder.
 """
 
+import itertools
 import json
 import os
 import re
@@ -24,6 +25,9 @@ TIME = 8.0
 # So many rulings at a message or an act, the nearest first, however near: a least likeness kept the right one out more
 # often than a wrong one, and a wall of text is read by nobody.
 LINES = 3
+# A text is asked about as a whole and by its sentences, each of which may touch another ruling: at most so many of them, none
+# shorter than this, and so many answers to each, since some of them were read already.
+SENTENCES, SHORTEST, ANSWERS = 30, 25, 40
 # Tabula takes no longer memory; what is longer is no answer of its.
 LONGEST = 720
 # After a compaction so much of each memory from its start, so that all find room.
@@ -208,17 +212,26 @@ def excerpt(text, length=EXCERPT):
 # The moments
 
 
-def near(tabula, text):
-    """The rulings nearest to this text, also when they were shown before: what was said long ago is easily lost sight of."""
-    question = " ".join(text.split())
-    if not question:
+def near(tabula, text, view):
+    """The rulings nearest to this text or to one of its sentences that the agent has not read since the last compaction."""
+    whole = " ".join(text.split())
+    if not whole:
         return []
-    found = FOUND.findall(tabula.call("recall", questions=[question]))
-    return [f"{memory} | {excerpt(first, LONGEST)}" for memory, _, first in found]
+    parts = (" ".join(part.split()) for part in re.split(r"(?<=[.!?;])\s+|\n+", text))
+    sentences = [part for part in parts if len(part) >= SHORTEST][:SENTENCES]
+    answer = tabula.call("recall", questions=list(dict.fromkeys([whole, *sentences])), limit=ANSWERS)
+    likeness, texts = {}, {}
+    for memory, like, first in FOUND.findall(answer):
+        likeness[memory] = max(float(like), likeness.get(memory, -1.0))
+        # Its text stands at the first question that found it; the others only point there.
+        texts.setdefault(memory, first)
+    nearest = sorted(likeness, key=lambda memory: -likeness[memory])
+    unread = (memory for memory in nearest if not in_view(texts[memory], view))
+    return [f"{memory} | {excerpt(texts[memory], LONGEST)}" for memory in itertools.islice(unread, LINES)]
 
 
 def rulings_on(event, text, view):
-    return say(view, [("Rulings on this, in tabula:", ask(event, lambda tabula: near(tabula, text)))])
+    return say(view, [("Rulings on this, in tabula:", ask(event, lambda tabula: near(tabula, text, view)))])
 
 
 def at_message(event):

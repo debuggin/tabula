@@ -99,14 +99,14 @@ can read the ones that matter:
 | When | What the agent is shown |
 |---|---|
 | After its context has been compacted | The memories it saved or changed since the previous compaction, and those it had looked up most often, each as it stands today |
-| When the user sends a message | The three memories closest to it, closest first |
-| Before it instructs another agent, asks the user a question, or changes something with `git`, `rm`, `docker` or `taskkill` | The three memories closest to it, closest first |
+| When the user sends a message | The three memories closest to it that it has not read yet, closest first |
+| Before it instructs another agent, asks the user a question, or changes something with `git`, `rm`, `docker` or `taskkill` | The three memories closest to it that it has not read yet, closest first |
 
-A memory is shown every time it applies, even if the agent has seen it before, because agents lose sight of things they
-were told hours ago. When there is nothing to show, the hook stays silent. It stores nothing of its own: what the agent
+The hook searches with the whole text and with each of its sentences, and leaves out what the agent has already read since
+its last compaction, so that the next closest gets its place. When there is nothing to show, the hook stays silent. It stores nothing of its own: what the agent
 saved and looked up comes from the conversation's transcript, and the address, the token and the project come from Claude
-Code's settings, where the project's `.mcp.json` takes precedence over your user settings. A look-up usually takes a few
-hundredths of a second, and the hook waits up to eight seconds for it. If the answer doesn't arrive in time, the agent
+Code's settings, where the project's `.mcp.json` takes precedence over your user settings. A look-up for a message usually takes about a tenth of a second, one for
+a long order to another agent up to about three seconds, and the hook waits up to eight seconds for it. If the answer doesn't arrive in time, the agent
 sees one line with the cause and carries on; the cause is also written to `tabula_hook.log` in the settings folder. To
 test the hook, run `python hooks/test_tabula_hook.py`.
 

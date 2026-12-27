@@ -152,22 +152,35 @@ class HookTest(unittest.TestCase):
 
 class Ordinary(HookTest):
     def test_the_nearest_three_however_near(self):
-        self.found = [(f"t-2222{c}", 0.3, "x" * 300) for c in "345678"]
+        self.found = [(f"t-2222{c}", 0.3, c * 300) for c in "345678"]
         lines = self.message().splitlines()
-        self.assertEqual(lines, ["Rulings on this, in tabula:"] + [f"t-2222{c} | {'x' * 300}" for c in "345"])
+        self.assertEqual(lines, ["Rulings on this, in tabula:"] + [f"t-2222{c} | {c * 300}" for c in "345"])
         self.found = [("t-33333", 0.05, "far")]
         self.assertIn("t-33333 | far", self.message())
         self.found = []
         self.assertEqual(self.message(), "")
 
-    def test_what_was_shown_before_is_shown_again(self):
-        self.found = [("t-22223", 0.9, "one")]
-        for _ in range(3):
-            self.assertIn("t-22223 | one", self.message(), "what was said long ago is lost sight of")
+    def test_what_was_read_makes_room_for_the_next_until_a_compaction(self):
+        self.found = [(f"t-2222{c}", 0.9, f"the lamp {c}") for c in "34567"]
+        self.assertEqual([line[:7] for line in self.message().splitlines()[1:]], ["t-22223", "t-22224", "t-22225"])
+        self.assertEqual([line[:7] for line in self.message().splitlines()[1:]], ["t-22226", "t-22227"])
+        self.assertEqual(self.message(), "")
+        with open(self.transcript, "a", encoding="utf-8") as file:
+            file.write(BOUNDARY)
+        self.assertEqual([line[:7] for line in self.message().splitlines()[1:]], ["t-22223", "t-22224", "t-22225"])
 
-    def test_a_whole_message_is_asked_about(self):
+    def test_a_text_is_asked_about_as_a_whole_and_by_its_sentences(self):
         self.message("the lamp " * 400 + "hangs")
-        self.assertTrue(self.tabula.asked[0][1]["questions"][0].endswith("hangs"))
+        whole = " ".join(["the lamp"] * 400) + " hangs"
+        self.assertEqual(self.tabula.asked[0][1]["questions"], [whole])
+        self.message("The lamp hangs over the old door. Ok.\nWho may take it down before winter?")
+        sentences = ["The lamp hangs over the old door.", "Who may take it down before winter?"]
+        asked = ["The lamp hangs over the old door. Ok. Who may take it down before winter?", *sentences]
+        self.assertEqual(self.tabula.asked[1][1]["questions"], asked)
+
+    def test_a_ruling_that_several_sentences_find_is_shown_once_with_its_text(self):
+        self.found = [("t-22223", 0.4, "the lamp"), ("t-22224", 0.5, "the door"), ("t-22223", 0.6, "see question 1")]
+        self.assertEqual(self.message().splitlines()[1:], ["t-22223 | the lamp", "t-22224 | the door"])
 
     def test_a_notice_is_asked_about_by_its_content(self):
         self.message(
