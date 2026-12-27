@@ -126,7 +126,7 @@ The three agents don't offer hooks the same possibilities:
 | | Claude Code | Codex | Antigravity |
 |---|---|---|---|
 | Memories after a compaction and at a message | yes | yes | yes; subagents get them at their first message too |
-| Memories before an act | yes | yes, but not before it instructs another agent, since Codex encrypts that text | no, a hook there can only allow or refuse an act |
+| Memories before an act | yes | yes, but not before it instructs another agent, since Codex encrypts that text | right after it, since a hook there can't show anything before |
 | Reminder to save | in the background | the turn ends only after the check, usually a few seconds | as in Codex |
 | Changes refused to agents started by others | by the server | by the server | by the server, and by `tabula_hook.py` for `agy -p` |
 

@@ -529,6 +529,31 @@ class Elsewhere(HookTest):
         self.antigravity(answer(), {"type": "SYSTEM_MESSAGE", "content": message})
         self.assertEqual(self.tabula.asked[-1][1]["questions"], ["The lamp hangs"])
 
+    def test_antigravity_after_an_act(self):
+        def ran(*commands, status="DONE"):
+            calls = [{"name": "run_command", "args": {"CommandLine": command}} for command in commands]
+            return {"type": "PLANNER_RESPONSE", "content": "", "tool_calls": calls}, *[
+                {"type": "GENERIC", "status": status, "content": "x"} for _ in commands
+            ]
+
+        self.found = [(f"t-2222{c}", 0.9, f"the lamp {c}") for c in "3456789"]
+        for command in ("git status", "ls"):
+            self.assertEqual(self.antigravity(*ran(command)), "", command)
+        self.assertEqual(self.antigravity(*ran("git commit -m lamp", status="ERROR")), "", "it was refused")
+        self.assertEqual(self.tabula.asked, [])
+        shown = self.antigravity(*ran("cd a; git commit -m lamp", "ls")).splitlines()
+        self.assertEqual(shown[0], "You have just run this: git commit -m lamp")
+        self.assertEqual([line[:7] for line in shown[2:]], ["t-22223", "t-22224", "t-22225"])
+        self.assertEqual(self.tabula.asked[-1][1]["questions"], ["git commit -m lamp"])
+        self.assertEqual(self.antigravity(), "", "said once")
+        message = {"type": "USER_INPUT", "content": "<USER_REQUEST>\nwho may take the lamp?\n</USER_REQUEST>"}
+        shown = self.antigravity(*ran("git push"), message).splitlines()
+        self.assertEqual([shown[0], shown[4]], ["Rulings on this, in tabula:", "You have just run this: git push"])
+        self.assertEqual([line[:7] for line in shown[1:4] + shown[6:]], ["t-22226", "t-22227", "t-22228", "t-22229"])
+        self.tabula.close()
+        shown = self.antigravity(*ran("git push"), message)
+        self.assertEqual(shown.count("tabula: "), 1, "the failure is said once")
+
     def test_antigravity_refuses_a_change_that_no_main_agent_makes(self):
         own = self.folder / "brain" / "c1"
         own.mkdir(parents=True)

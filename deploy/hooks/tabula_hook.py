@@ -10,7 +10,7 @@ settings of the program the agent runs in, where it stands anyway. Whatever goes
 in one line, once, and writes the cause to tabula_hook.log in the settings folder.
 
 Its last argument names the program: codex, antigravity, or nothing for Claude Code. Antigravity can't show an agent anything
-before an act, and it has one moment for the other two: before each question to the model. Before a change of a memory it
+before an act, so there it is shown right after it, and it has one moment for all: before each question to the model. Before a change of a memory it
 refuses one that no main agent makes, since Antigravity doesn't tell the server of agy -p.
 """
 
@@ -57,6 +57,7 @@ BOUNDARY = {
     "antigravity": b'"type":"CHECKPOINT"',
 }[PROGRAM]
 HOLDS = "What holds now, from tabula and not from the summary; read shows one whole."
+RAN = "You have just run this:"
 # In Antigravity: an answer of the model, and what the user or another agent wrote.
 ANSWER = b'"type":"PLANNER_RESPONSE"'
 WRITTEN = re.compile(r"<USER_REQUEST>\n(.*)\n</USER_REQUEST>|\[Message\] [^\n]*? content=(.*)\n</SYSTEM_MESSAGE>", re.S)
@@ -474,9 +475,19 @@ def before_model(event):
     view = since_compaction(path)
     if view.startswith(BOUNDARY) and view.count(ANSWER) < 2 and not in_view(HOLDS, view):
         texts.append(after_compaction(event))
-    written = (WRITTEN.search(str(row.get("content"))) for row in rows_of(view[max(0, view.rfind(ANSWER)) :]))
+    last = view.rfind(b"\n", 0, max(0, view.rfind(ANSWER))) + 1
+    new = rows_of(view[last:])
+    calls = new.pop(0).get("tool_calls") or [] if ANSWER in view[last:] and new else []
+    written = (WRITTEN.search(str(row.get("content"))) for row in new)
     if message := "\n".join(found[1] or found[2] for found in written if found):
         texts.append(at_message({**event, "prompt": message}))
+        view += json.dumps(texts[-1], ensure_ascii=False).encode("utf-8", "replace")
+    # The answers stand below the calls, in their order; one that was refused was not run.
+    ran = [call.get("args") or {} for call, row in zip(calls, new) if call["name"] == "run_command" and row.get("status") != "ERROR"]
+    about = "\n".join(filter(None, (act_of({"tool_name": "Bash", "tool_input": {"command": one.get("CommandLine")}}) for one in ran)))
+    if about and not in_view(RAN, view[last:]):
+        title = f"{RAN} {excerpt(about)}\nRulings on it, in tabula. If it went against one, put that right now, or tell the user if it can't be undone:"
+        texts.append(say(view, [(title, ask(event, lambda tabula: near(tabula, about, view)))]))
     return "\n".join(filter(None, texts))
 
 
