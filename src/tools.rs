@@ -481,7 +481,10 @@ fn listed(before: &[String], mut page: Vec<Memory>, offset: usize, total: usize,
     loop {
         let end = offset + page.len();
         let mut answer = before.to_vec();
-        answer.push(format!("{total} memories, here {} from offset {offset}", page.len()));
+        answer.push(match total {
+            0 => "no memories".into(),
+            total => format!("{total} memories, here {} from offset {offset}", page.len()),
+        });
         answer.extend(page.iter().map(|m| format!("{} | {}", head(m), m.text)));
         if end < total {
             answer.push(format!("{} more: offset {end}", total - end));
@@ -500,7 +503,10 @@ fn view(store: &Store, given: Option<String>, own: Option<&str>, answer: &mut Ve
     let known = store.projects()?;
     match given.as_deref().or(own) {
         Some(project) if !known.iter().any(|k| k == project) => {
-            let said = format!("no memory is in the project {project}; there are: {}", known.join(", "));
+            let said = match known.as_slice() {
+                [] => format!("no memory is in the project {project}, nor in any other yet"),
+                known => format!("no memory is in the project {project}; there are: {}", known.join(", ")),
+            };
             if given.is_some() {
                 return Err(said);
             }
@@ -833,5 +839,12 @@ mod tests {
         let answer = asked(&store, 2, Some("beta"), 10).unwrap();
         assert!(!answer.contains(&format!("{alpha} 1.00")) && answer.contains(&format!("{beta} 0.00 beta | ")), "{answer}");
         assert_eq!(asked(&store, 2, Some("gamma"), 10).unwrap_err(), "no memory is in the project gamma; there are: alpha, beta");
+    }
+
+    #[test]
+    fn a_store_without_memories_announces_no_list() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        assert_eq!(asked(&store, 1, Some("gamma"), 10).unwrap_err(), "no memory is in the project gamma, nor in any other yet");
+        assert_eq!(listed(&[], Vec::new(), 0, 0, usize::MAX), "no memories");
     }
 }
