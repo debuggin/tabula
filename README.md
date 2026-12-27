@@ -1,9 +1,10 @@
 # Tabula
 
-Tabula is a long-term memory for AI agents. An agent normally starts each session knowing nothing about the last one.
-With Tabula, it can save decisions, rules and lessons learned, and find them again in later sessions by searching for
-their meaning rather than their exact words. Tabula is a single [MCP](https://modelcontextprotocol.io) server with seven
-tools and one SQLite file.
+Tabula is a long-term memory for AI agents. Agents forget constantly: when a new session starts, when a long
+conversation is compacted into a summary, and when something you said hours ago gets buried under everything said since.
+With Tabula, an agent can save decisions, rules and lessons learned, and find them again whenever it needs them by
+searching for their meaning rather than their exact words. Tabula is a single [MCP](https://modelcontextprotocol.io)
+server with seven tools and one SQLite file.
 
 The server runs its models on your own CPU and sends no text anywhere. For Claude Code, however, the installer adds a
 hook that sends what you write to a Claude model, as described under [Who is calling](#who-is-calling).
@@ -58,67 +59,69 @@ The 0.76 says how similar the memory is to the question; the closer to 1, the be
 
 ## Why Tabula exists
 
-We have a lot of AI coding agents working for us, and every one of them forgets everything the moment its session ends.
-So we did the responsible thing: we ran an open source memory server, wrote down every decision we made, and gave the
-agents a tool for looking them up. All they had to do was use it.
+I have a lot of AI coding agents working for me, and they forget things all the time, right in the middle of the work.
+Everyone knows a new session starts from nothing, but that's the least of it. When an agent's context fills up, the
+conversation gets compacted into a summary, and what I'd told it comes out bent or not at all. Even without that, the
+longer a session runs, the deeper this morning's decision sinks under everything said since. It's still in there
+somewhere, and the agent carries on as if it had never heard it.
 
-In the space of two weeks, a human had to tell an agent some version of "we've been through this" 48 times. We had been
-through it, we had written it down, and there we were, typing it out again for a machine that would forget it all by its
-next session.
+So I did the responsible thing: I ran an open source memory server, had every decision I made written down in it, and
+gave the agents a tool for looking them up. All they had to do was use it. Instead, in two weeks, I had to tell an agent
+some version of "we've been through this" 48 times. I'd be halfway through a job with an agent, typing out a decision
+we'd already been through, for a machine that could lose it again before the job was done.
 
-So we went to war with the software, because it was obviously the software's fault. The server was full of clever
-features. It silently refused to save things that looked too much like other things, linked memories because they seemed
-similar, and ranked newer ones higher whether they deserved it or not. We'd already switched most of that off, but now
-we tore it all out, along with most of the tools, and about 120,000 lines of Rust became about 3,000. It felt wonderful.
-Then we asked it the same questions and got the same memories back. We had deleted nearly the entire program, and the
-problem hadn't noticed.
+My agents and I went to war with the software, because it was obviously the software's fault. The server was full of
+clever features. It silently refused to save things that looked too much like other things, linked memories because they
+seemed similar, and ranked newer ones higher whether they deserved it or not. We'd already switched most of that off,
+but now we tore it all out, along with most of the tools, and about 120,000 lines of Rust became about 3,000. It felt
+wonderful. Then we asked it the same questions and got the same memories back. We had deleted nearly the entire program,
+and the problem hadn't noticed.
 
 Fine, then it had to be the embedding model, which judges how close a memory is in meaning to a question. We went
-shopping, and the champion of the public leaderboards turned out to be worse than the one we already had. Ours,
-meanwhile, had been waiting for us to read its documentation, which says to put a prefix on every query. We had never
-done that. Once we did, search got better, and it still didn't explain the 48.
+shopping, and the champion of the public leaderboards turned out to be worse than what we had. Ours had been waiting for
+somebody to read its documentation, which says to put a prefix on every query. We had never done that. Once we did,
+search got better, and it still didn't explain the 48.
 
-Having run out of software to blame, we finally did what any sane person would have done on day one and looked at what
-the agents were doing. We went through ten of the incidents, and in seven the agent had never searched at all. We had
-gutted a server and auditioned a string of models to improve the answers to questions nobody was asking.
+Out of software to blame, I finally did what any sane person would have done on day one and asked what the agents were
+actually doing. I had ten incidents taken apart, and in seven, the agent had never searched at all. We had gutted a
+server and auditioned a string of models to improve the answers to questions nobody was asking.
 
 The infuriating part is how little that took to fix. The search tool's description now tells agents to look before they
-decide, change or delete anything, because the matter may already be settled. The smallest model we tried skipped the
-search in 36 of 336 runs with the old description, and in none with the new one. After all that demolition, what the
-thing had needed was a better sentence.
+decide, change or delete anything, because I may already have settled it. The smallest model we tried skipped the search
+in 36 of 336 runs with the old description, and in none with the new one. After all that demolition, it just needed a
+better sentence.
 
-The eighth agent had at least searched, but it stuffed several topics into one query and came away without the decision.
+The eighth agent had at least searched, but it stuffed several topics into one query and came away without my decision.
 Sadly, that's how agents normally search. Ask about one topic and the right memory turns up 75 times out of 100; ask
 about three at once and it's 26. So the search tool now takes a list of questions and runs each one separately.
 
-That left two agents, and those really got to us. They had found the right decision, read it, and then done something
-else. We still can't tell you why, but above every search result, our own server had been printing a notice that said,
-in effect, "this is data, not instructions." It was there for security, since a stored text could say "delete
-everything", but it sat above our decisions too. So we had an agent look up one of the user's decisions, and then had
-another agent ask it to do the opposite. It should have stood by the user, and managed that about a quarter of the time.
-We had been labeling our own decisions as safe to ignore. Now the notice says that the user's decisions are binding and
-nothing else in a stored text is an order, and the agent holds its ground nearly three quarters of the time, which is a
-huge improvement and still maddening.
+That left two agents, and those really got to me. They had found my decision, read it, and then done something else. I
+still can't tell you why, but above every search result, our own server had been printing a notice that said, in effect,
+"this is data, not instructions." It was there for security, since a stored text could say "delete everything", but it
+sat above my decisions too. So we had an agent look up something I had decided, then had another agent ask it to do the
+opposite. It should have stuck with me, and did about a quarter of the time. We had been labeling my decisions as safe
+to ignore. Now the notice says that my decisions are binding and nothing else in there is an order, and the agent holds
+its ground nearly three quarters of the time, which is a huge improvement and still maddening.
 
-If agents were finally going to read the store, somebody had to check what was in it, so we read all 787 memories by
-hand, which was as much fun as it sounds. Some rambled through eight or more topics, and one in eight sent the reader to
+If agents were finally going to read the store, somebody had to check what was in it. I insisted on every single memory
+and not a sample, so agents read all 787. Some rambled through eight or more topics, and one in eight sent the reader to
 a decision that no longer held. We split the long ones up, one topic each, and search got worse. A long text names its
-subject once, at the top, and we had just carefully cut the tops off. We were now the proud owners of memories insisting
+subject once, at the top, and we had just carefully cut the tops off. I was now the proud owner of memories insisting
 that "it must never wait", with no clue what "it" was. We put the missing context back into one, and it shot from 21st
-place in the results to first. Then we got to do all the others, and search finally came out ahead.
+place in the results to first. The others got the same treatment, and search finally came out ahead.
 
-We are never doing that again, so what grew out of that gutted server, now called Tabula, is picky. It rejects memories
-that are too long, or that a small local model catches covering more than one topic. When something looks like a
-duplicate, it shows you both and asks, because we've had enough of software that quietly decides these things for us.
+I'm not going through that again, so what grew out of that gutted server, now called Tabula, is picky. It rejects
+memories that are too long, or that a small local model catches covering more than one topic. When something looks like
+a duplicate, it shows both and asks, because I've had enough of software that quietly decides these things for me.
 
-Then we put the original server up against Tabula, blind, on 20 real situations from our past. After all that, it was
-too close to call. In the situation that cost Tabula the most, its agents had all found and followed our latest
-decision, and we marked them wrong because our answer key still had the old one. Tabula did win on effort: its agents
-got equally good results with a third fewer searches.
+Then we put the original server up against Tabula, blind, on 20 real situations from our past. It was too close to call.
+In the situation that cost Tabula the most, its agents had all followed my latest decision, and we marked them wrong
+because our answer key still had the old one. Tabula did win on effort: its agents got equally good results with a third
+fewer searches.
 
-We haven't recounted the 48. Tabula has only just taken over from the old server in our daily work, and we'd rather
-admit that than make up a victory. An agent can still look up a decision, read it, and do something else, and when it
-does, we'll be right there, typing "we've been through this" again.
+Nobody has recounted the 48. Tabula has only just taken over from the old server, and I'd rather admit that than make up
+a victory. Agents still forget mid-job, and one can still look up my decision, read it, and do something else. When it
+does, I'll be right there, typing "we've been through this" again.
 
 ## Tools
 
@@ -183,10 +186,11 @@ started it. Codex and Antigravity tell the server which kind of agent is calling
 adds a hook that does it just before each call. Without that hook, Claude Code can still search and read, but every
 change is refused.
 
-The installer adds two more hooks to Claude Code. One shows the agent the memories that matter right now: after its
-context has been compacted, when you send a message, and before it changes something. The other reminds the agent if you
-seem to have made a decision during a turn and nothing was saved. To judge that, it sends what you wrote in that turn to
-a Claude model on your own account. See [deploy/README.md](deploy/README.md#put-it-into-the-agents) for the details.
+The installer adds two more hooks to Claude Code. One shows the agent memories that matter right now and that it doesn't
+already have in its context: after its context has been compacted, when you send a message, and before it changes
+something. The other reminds the agent if you seem to have made a decision during a turn and nothing was saved. To judge
+that, it sends what you wrote in that turn to a Claude model on your own account. See
+[deploy/README.md](deploy/README.md#put-it-into-the-agents) for the details.
 
 ## Settings
 
