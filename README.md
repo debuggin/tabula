@@ -133,9 +133,9 @@ line was there to stop, had been obeyed in 7 of 18. With the new one, none.
 
 ### So did it work?
 
-We took forty moments out of our own past where a ruling decided what was right, and put fresh agents in front of them. An
-early try with no memory at all got one of five. With the old store they got 34 of the forty, and with Tabula, as it stood
-then, 38. That was one run for each, and we liked it a lot.
+We took thirty-nine moments out of our own past where a ruling decided what was right, and put fresh agents in front of
+them. An early try with no memory at all got one of five. With the old store they got 33 of the thirty-nine, and with
+Tabula, as it stood then, 37. That was one run for each, and we liked it a lot.
 
 So we did it properly. Twenty other moments, five runs of each on both stores, and we wrote down beforehand that less than
 seven in a hundred would count as no difference. The old store got 90 of 100 right. Tabula got 84. By our own rule that is
@@ -151,8 +151,8 @@ get what we know about ticket pages. That nothing may ever fail in silence doesn
 Of 150 hard questions about such rules, 41 brought up the right one. When we also asked about what was being done, and not
 only what it was being done to, it was 88. That is still 62 short.
 
-And some it finds, and it makes no difference. One of the forty we have tried many times over: the agent looks the ruling
-up, gets it, reads it, and does something else. We know of no database that helps with that.
+And some it finds, and it makes no difference. One of the thirty-nine we have tried many times over: the agent looks the
+ruling up, gets it, reads it, and does something else. We know of no database that helps with that.
 
 What came out of all this is a store that does very little. It keeps what it was given, it finds what it was asked for, and
 when something is replaced it can tell you by what, when and why. It doesn't tidy up after you and it doesn't guess. If you
