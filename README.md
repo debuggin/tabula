@@ -128,7 +128,7 @@ does, I'll be right there, typing "we've been through this" again.
 | Tool | What it does |
 |---|---|
 | `recall` | Takes a list of questions and searches for each one separately, by meaning or, with `exact`, by the words themselves |
-| `read` | Shows one memory with its source, links and history, even after it has been replaced or forgotten |
+| `read` | Takes a list of ids and shows each memory with its source, links and history, even after it has been replaced or forgotten |
 | `remember` | Saves a memory, replacing any existing ones that the call names |
 | `change` | Changes a memory, which keeps its id, or merges several into one |
 | `forget` | Removes a memory from search results, and records the reason |

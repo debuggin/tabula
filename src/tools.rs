@@ -63,12 +63,12 @@ pub fn descriptions() -> Vec<Value> {
         ),
         tool(
             "read",
-            "One memory whole: its text, where it comes from, its links, and what happened to it, also when it was replaced or forgotten.",
+            "Memories whole, each with its text, where it comes from, its links, and what happened to it, also when it was replaced or forgotten. Give all ids you want to read in one call.",
             json!({
-                "id": id,
+                "ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "The ids of the memories"},
                 "old_texts": {"type": "boolean", "description": "Give the texts it had before in full, not only their first lines"},
             }),
-            &["id"],
+            &["ids"],
         ),
         tool(
             "remember",
@@ -191,7 +191,7 @@ impl Tools {
         let own_project = own_project.map(str::to_string);
         Some(match name {
             "recall" => self.recall(given, most).await,
-            "read" => self.read(given).await,
+            "read" => self.read(given, most).await,
             "remember" => self.remember(given, own_project).await,
             "change" => self.change(given, own_project).await,
             "forget" => self.forget(given).await,
@@ -214,41 +214,16 @@ impl Tools {
         self.store.with(move |store| recalled(store, &questions, vectors.as_deref(), project, limit, most)).await
     }
 
-    async fn read(&self, mut given: Arguments) -> Result<String, String> {
-        let id = given.needed("id")?;
+    async fn read(&self, mut given: Arguments, most: usize) -> Result<String, String> {
+        let mut ids = given.texts("ids")?;
+        // Hooks and older callers give one by itself.
+        ids.extend(given.text("id")?);
         let old_texts = given.flag("old_texts")?.unwrap_or(false);
         given.done()?;
-        self.store
-            .with(move |store| {
-                let id = store.find(&id)?;
-                let (memory, links, events) = store.read(&id)?;
-                let mut answer = vec![format!("{}\ncreated {}", head(&memory), memory.created_at)];
-                answer.extend(memory.source.map(|s| format!("source: {s}")));
-                answer.push(memory.text);
-                if !links.is_empty() {
-                    answer.push("\nLinks:".into());
-                }
-                answer.extend(links.iter().map(|other| format!("{} | {}", head(other), first_line(&other.text))));
-                if !events.is_empty() {
-                    answer.push("\nHistory:".into());
-                }
-                for event in events {
-                    let mut line = match (&event.other_id, event.memory_id == id) {
-                        (Some(other), true) => format!("{} {} by {other}", event.at, event.event),
-                        (Some(_), false) => format!("{} {}: {}", event.at, event.event, event.memory_id),
-                        (None, _) => format!("{} {}", event.at, event.event),
-                    };
-                    line.extend(event.reason.map(|r| format!(" | {r}")));
-                    line.extend(
-                        event
-                            .old_text
-                            .map(|t| if old_texts { format!("\nold text:\n{t}") } else { format!("\nold text: {}", first_line(&t)) }),
-                    );
-                    answer.push(line);
-                }
-                Ok(answer.join("\n"))
-            })
-            .await
+        if ids.is_empty() {
+            return Err("ids is missing: a list with the id of each memory you want to read".into());
+        }
+        self.store.with(move |store| read(store, &ids, old_texts, most)).await
     }
 
     /// Refuses a text that makes no good memory, and says everything that is wrong with it.
@@ -393,6 +368,57 @@ impl Tools {
             })
             .await
     }
+}
+
+/// Each memory whole, in the order asked. One that is not there is named in its place and holds back none of the others. As the
+/// agent gets it, with the fence, the answer has at most `most` bytes, but never less than the first; what has no room is named.
+fn read(store: &Store, ids: &[String], old_texts: bool, most: usize) -> Result<String, String> {
+    if let [id] = ids {
+        return whole(store, id, old_texts);
+    }
+    let mut answer = String::new();
+    for (n, id) in ids.iter().enumerate() {
+        let between = if n > 0 { "\n" } else { "" };
+        let one = format!("{between}## {}. {id}\n{}", n + 1, whole(store, id, old_texts).unwrap_or_else(|why| why));
+        let left_out = |from: usize| match &ids[from..] {
+            [] => String::new(),
+            ids => format!("\nLeft out, to be read in another call: {}", ids.join(", ")),
+        };
+        if n > 0 && fence(&format!("{answer}{one}{}", left_out(n + 1))).len() > most {
+            return Ok(answer + &left_out(n));
+        }
+        answer.push_str(&one);
+    }
+    Ok(answer)
+}
+
+/// A memory with where it comes from, its links and its history.
+fn whole(store: &Store, id: &str, old_texts: bool) -> Result<String, String> {
+    let id = store.find(id)?;
+    let (memory, links, events) = store.read(&id)?;
+    let mut answer = vec![format!("{}\ncreated {}", head(&memory), memory.created_at)];
+    answer.extend(memory.source.map(|s| format!("source: {s}")));
+    answer.push(memory.text);
+    if !links.is_empty() {
+        answer.push("\nLinks:".into());
+    }
+    answer.extend(links.iter().map(|other| format!("{} | {}", head(other), first_line(&other.text))));
+    if !events.is_empty() {
+        answer.push("\nHistory:".into());
+    }
+    for event in events {
+        let mut line = match (&event.other_id, event.memory_id == id) {
+            (Some(other), true) => format!("{} {} by {other}", event.at, event.event),
+            (Some(_), false) => format!("{} {}: {}", event.at, event.event, event.memory_id),
+            (None, _) => format!("{} {}", event.at, event.event),
+        };
+        line.extend(event.reason.map(|r| format!(" | {r}")));
+        line.extend(
+            event.old_text.map(|t| if old_texts { format!("\nold text:\n{t}") } else { format!("\nold text: {}", first_line(&t)) }),
+        );
+        answer.push(line);
+    }
+    Ok(answer.join("\n"))
 }
 
 /// What each question finds, by the meaning when it has a vector and by the words themselves otherwise. All projects are
@@ -740,6 +766,39 @@ mod tests {
         let limit = fence(&whole).len();
         assert!(recalled(&store, &questions[..1], Some(&[along(1)]), None, 1, limit).unwrap().contains(&rule));
         assert_eq!(recalled(&store, &questions[..1], Some(&[along(1)]), None, 1, limit - 1).unwrap(), "## 1. one\n1 more left out");
+    }
+
+    #[test]
+    fn several_memories_are_read_in_one_call_each_as_alone() {
+        let (mut store, [rule, alpha, beta]) = store();
+        let new = New {
+            text: "The lamp is violet.",
+            embedding: &along(4),
+            place: None,
+            own_project: None,
+            source: Some("the user"),
+            replaces: std::slice::from_ref(&alpha),
+            reason: Some("it was painted"),
+        };
+        let violet = store.remember(&new).unwrap().id;
+        store.forget(&beta, "it is broken").unwrap();
+        let alone = |id: &str| read(&store, &[id.to_string()], false, 0);
+        let missing = "t-zzzzz".to_string();
+        let ids = [alpha.clone(), missing.clone(), beta.clone(), rule.clone()];
+        let answer = read(&store, &ids, false, usize::MAX).unwrap();
+        let parts = [&alone(&alpha).unwrap(), &alone(&missing).unwrap_err(), &alone(&beta).unwrap(), &alone(&rule).unwrap()];
+        let parts: Vec<String> = parts.iter().zip(&ids).enumerate().map(|(n, (part, id))| format!("## {}. {id}\n{part}", n + 1)).collect();
+        assert_eq!(answer, parts.join("\n"));
+        assert!(parts[0].contains(&format!("replaced by {violet} | it was painted")), "{answer}");
+        assert!(parts[1].contains("There is no memory 't-zzzzz'"), "{answer}");
+        assert!(parts[2].contains("forgotten | it is broken") && parts[3].contains("\nLinks:\n"), "{answer}");
+        // What has no room is named, and the first is always there.
+        let limit = fence(&answer).len();
+        assert_eq!(read(&store, &ids, false, limit).unwrap(), answer);
+        let shorter = read(&store, &ids, false, limit - 1).unwrap();
+        assert_eq!(shorter, format!("{}\nLeft out, to be read in another call: {rule}", parts[..3].join("\n")));
+        let first = format!("{}\nLeft out, to be read in another call: {missing}, {beta}, {rule}", parts[0]);
+        assert_eq!(read(&store, &ids, false, 0).unwrap(), first);
     }
 
     #[test]
