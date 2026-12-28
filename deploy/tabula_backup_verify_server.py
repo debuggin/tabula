@@ -41,7 +41,9 @@ else:
 db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
 problems = []
 living = db.execute("SELECT count(*) FROM memories WHERE gone_at IS NULL").fetchone()[0]
-if f"\n{living} memories, " not in tool("list", limit=1):
+# Of a store with none the server says so without a number.
+count = f"\n{living} memories, " if living else "\nno memories\n"
+if count not in tool("list", limit=1):
     problems.append(f"list does not count {living} memories")
 one = db.execute("SELECT id, text FROM memories WHERE gone_at IS NULL ORDER BY id LIMIT 1").fetchone()
 if one and one[0] not in tool("recall", questions=[one[1][:300]], limit=3):
