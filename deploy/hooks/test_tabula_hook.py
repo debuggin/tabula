@@ -160,6 +160,10 @@ class Ordinary(HookTest):
         self.found = []
         self.assertEqual(self.message(), "")
 
+    def test_the_longest_memories_are_shown_whole(self):
+        self.found = [(f"t-2222{c}", 0.9, c * 880) for c in "345"]
+        self.assertEqual(self.message().splitlines()[1:], [f"t-2222{c} | {c * 880}" for c in "345"])
+
     def test_what_was_read_makes_room_for_the_next_until_a_compaction(self):
         self.found = [(f"t-2222{c}", 0.9, f"the lamp {c}") for c in "34567"]
         self.assertEqual([line[:7] for line in self.message().splitlines()[1:]], ["t-22223", "t-22224", "t-22225"])
@@ -370,8 +374,8 @@ class Harm(HookTest):
         self.assertEqual(self.message(), "")
 
     def test_a_huge_answer(self):
-        self.answers(fenced(*(f"t-22223 0.90 alpha | {'z' * 5000}" for _ in range(400))))
-        self.assertLess(len(self.message()), 2400)
+        self.answers(fenced(*(f"t-2222{c} 0.90 alpha | {'z' * 5000}" for c in "3456789" * 60)))
+        self.assertLess(len(self.message()), 10000)
 
     def test_no_settings(self):
         (self.folder / ".claude.json").unlink()

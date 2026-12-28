@@ -33,8 +33,6 @@ LINES = 3
 # A text is asked about as a whole and by its sentences, each of which may touch another ruling: at most so many of them, none
 # shorter than this, and so many answers to each, since some of them were read already.
 SENTENCES, SHORTEST, ANSWERS = 30, 25, 40
-# Tabula takes no longer memory; what is longer is no answer of its.
-LONGEST = 720
 # After a compaction so much of each memory from its start, so that all find room.
 EXCERPT = 100
 # Claude Code puts a text of more than 10,000 characters into a file and shows only its beginning.
@@ -280,7 +278,7 @@ def near(tabula, text, view):
         texts.setdefault(memory, first)
     nearest = sorted(likeness, key=lambda memory: -likeness[memory])
     unread = (memory for memory in nearest if not in_view(texts[memory], view))
-    return [f"{memory} | {excerpt(texts[memory], LONGEST)}" for memory in itertools.islice(unread, LINES)]
+    return [f"{memory} | {excerpt(texts[memory], MOST // LINES)}" for memory in itertools.islice(unread, LINES)]
 
 
 def rulings_on(event, text, view):

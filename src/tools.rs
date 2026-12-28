@@ -9,8 +9,15 @@ use crate::embed::Embedder;
 use crate::mcp::fence;
 use crate::store::{Change, Hit, Memory, New, Owner, Place, Store, first_line};
 
-/// The most characters a memory holds.
-const MOST: usize = 720;
+/// How long a memory is meant to be, and the most characters it may have.
+///
+/// An agent can't count characters while it writes, but it can aim at a size in words. So it is told about 120 words, and only a
+/// text well past that is refused; were both the same size, every near miss would be a failed call. A word of our memories has
+/// 5.9 characters on average and 7.2 at the densest, so 120 words are at most about 864 characters. All 44 texts that an earlier
+/// limit of 720 refused in three days had 722 to 835, and would have passed. The refusal names the words and never the
+/// characters, since a limit that is named becomes the size that is aimed at, and the texts pile up just below it.
+const WORDS: usize = 120;
+const MOST: usize = 880;
 
 /// From this likeness on a memory is named to the one who saves another: three in four of the memories that were later
 /// made into one were at least this alike.
@@ -74,7 +81,7 @@ pub fn descriptions() -> Vec<Value> {
             "remember",
             "Saves a memory: one thing in one memory, its first line saying it plainly. When it takes the place of memories there are, name them in replaces: they are no longer found, stay in the history, and their place and links pass to the new one. The answer says so when it is probably a duplicate, and names memories that are very near it.",
             json!({
-                "text": {"type": "string"},
+                "text": {"type": "string", "description": format!("The memory, in about {WORDS} words at most")},
                 "replaces": replaces,
                 "reason": {"type": "string", "description": "Why it replaces them"},
                 "source": source,
@@ -88,7 +95,7 @@ pub fn descriptions() -> Vec<Value> {
             "Changes a memory, which keeps its id. The old text goes to its history. Give only what changes. To make several memories into one, change one of them and name the others in replaces.",
             json!({
                 "id": id,
-                "text": {"type": "string", "description": "The whole new text"},
+                "text": {"type": "string", "description": format!("The whole new text, in about {WORDS} words at most")},
                 "replaces": replaces,
                 "reason": {"type": "string", "description": "Why it changes"},
                 "source": source,
@@ -228,22 +235,10 @@ impl Tools {
 
     /// Refuses a text that makes no good memory, and says everything that is wrong with it.
     async fn check(&self, text: &str) -> Result<(), String> {
-        let length = text.chars().count();
         // A text that is short enough can always be asked about.
         let several =
             text.len() <= broad::LONGEST && self.broad.holds_several(text).await.map_err(|e| format!("Nothing was saved: {e}"))?;
-        let mut wrong = Vec::new();
-        if length > MOST {
-            wrong.push(format!("It has {length} characters, and a memory holds at most {MOST}."));
-        }
-        if several {
-            wrong.push("It holds more than one thing. Save each thing by itself, so that it is understood without the others.".into());
-        } else if length > MOST {
-            wrong.push(
-                "Say it in fewer words, or save it as several memories that are each understood alone; leave out no condition.".into(),
-            );
-        }
-        if wrong.is_empty() { Ok(()) } else { Err(format!("Nothing was saved. {}", wrong.join(" "))) }
+        judged(text, several)
     }
 
     async fn remember(&self, mut given: Arguments, own_project: Option<String>) -> Result<String, String> {
@@ -610,6 +605,22 @@ fn twice(id: &str, old: &Memory, same: f64) -> String {
     )
 }
 
+/// Refuses a text that is too long or, as the model found, holds `several` things.
+fn judged(text: &str, several: bool) -> Result<(), String> {
+    let long = text.chars().count() > MOST;
+    let mut wrong = Vec::new();
+    if long {
+        let words = text.split_whitespace().count();
+        wrong.push(format!("The text is too long: it has {words} words, and about {WORDS} of usual length are meant."));
+    }
+    if several {
+        wrong.push("It holds more than one thing. Save each thing by itself, so that it is understood without the others.".into());
+    } else if long {
+        wrong.push("Say it in fewer words, or save it as several memories that are each understood alone; leave out no condition.".into());
+    }
+    if wrong.is_empty() { Ok(()) } else { Err(format!("Nothing was saved. {}", wrong.join(" "))) }
+}
+
 /// Names the memories that are very near the one just saved.
 fn beside(id: &str, near: &[Hit]) -> String {
     let near = near.iter().filter(|hit| hit.score >= Some(VERY_NEAR)).take(3);
@@ -655,6 +666,17 @@ mod tests {
     /// The answer to a question that is most like the memory with this number.
     fn asked(store: &Store, n: usize, project: Option<&str>, limit: usize) -> Result<String, String> {
         recalled(store, &["which lamp?".into()], Some(&[along(n)]), project.map(str::to_string), limit, usize::MAX)
+    }
+
+    #[test]
+    fn a_text_of_880_characters_is_taken_and_one_of_881_refused() {
+        // 146 words, 880 characters and more bytes.
+        let text = format!("{}lamps", "l\u{e9}mps ".repeat(145)) + "12345";
+        assert_eq!((text.chars().count(), judged(&text, false)), (880, Ok(())));
+        for several in [false, true] {
+            let refused = judged(&format!("{text}6"), several).unwrap_err();
+            assert!(refused.contains("it has 146 words, and about 120 ") && !refused.contains("88"), "{refused}");
+        }
     }
 
     /// A store of a size in use: 1500 memories of up to 720 characters about 30 subjects, and three that every question finds.
