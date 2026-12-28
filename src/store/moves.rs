@@ -62,7 +62,7 @@ pub(super) fn bring_up(db: &Connection, tables: &Tables, from: i64) -> Result<()
     // Dropped without a commit it takes back what was done.
     let change = db.unchecked_transaction().map_err(failed)?;
     go(&change, tables, steps)
-        .and_then(|()| change.commit().map_err(failed))
+        .and_then(|()| Ok(change.commit().map_err(failed)?))
         .map_err(|e| format!("the store stays with its tables of version {from}, because the move to version {to} failed: {e}"))?;
     db.execute_batch("DETACH moved; DETACH copy; PRAGMA foreign_keys = ON;").map_err(failed)?;
     eprintln!("the store went from tables of version {from} to version {to}; as it was before, it is in {}", copy.display());
@@ -145,11 +145,11 @@ fn go(db: &Connection, tables: &Tables, steps: &[Step]) -> Result<(), String> {
 fn tables_of(db: &Connection, schema: &str) -> Result<Vec<String>, String> {
     let sql = "SELECT name FROM pragma_table_list
         WHERE schema = ?1 AND type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name";
-    rows(db, sql, [schema], |r| r.get(0))
+    Ok(rows(db, sql, [schema], |r| r.get(0))?)
 }
 
 fn columns_of(db: &Connection, schema: &str, table: &str) -> Result<Vec<String>, String> {
-    rows(db, "SELECT name FROM pragma_table_info(?1, ?2) ORDER BY cid", [table, schema], |r| r.get(0))
+    Ok(rows(db, "SELECT name FROM pragma_table_info(?1, ?2) ORDER BY cid", [table, schema], |r| r.get(0))?)
 }
 
 /// Checks that a table has as many rows as in the copy, and the same in these columns.

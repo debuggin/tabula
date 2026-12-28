@@ -13,6 +13,8 @@ use tokenizers::Tokenizer;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
+use crate::wrong::Wrong;
+
 /// The most tokens the model reads; what a longer text holds beyond them is not found by meaning.
 const MAX_TOKENS: usize = 2048;
 
@@ -63,20 +65,20 @@ impl Embedder {
     }
 
     /// The vectors of these questions, made side by side.
-    pub async fn questions(&self, questions: &[String]) -> Result<Vec<Vec<f32>>, String> {
+    pub async fn questions(&self, questions: &[String]) -> Result<Vec<Vec<f32>>, Wrong> {
         self.embed(questions.iter().map(|question| format!("{QUESTION}{question}"))).await
     }
 
     /// The vectors by which memories with these texts are found.
-    pub async fn memories(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> {
+    pub async fn memories(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, Wrong> {
         self.embed(texts.iter().map(|text| format!("{MEMORY}{text}"))).await
     }
 
     /// The vectors of `texts`, each of length 1.
-    async fn embed(&self, texts: impl Iterator<Item = String>) -> Result<Vec<Vec<f32>>, String> {
+    async fn embed(&self, texts: impl Iterator<Item = String>) -> Result<Vec<Vec<f32>>, Wrong> {
         let mut answers = Vec::new();
         for text in texts {
-            let words = self.tokenizer.encode(text, true).map_err(|e| format!("split the text into tokens: {e}"))?;
+            let words = self.tokenizer.encode(text, true).map_err(|e| Wrong::Broke(format!("split the text into tokens: {e}")))?;
             let tokens = words.get_ids().iter().take(MAX_TOKENS).map(|&n| i64::from(n)).collect();
             let (answer, vector) = oneshot::channel();
             self.queue.send(Waiting { tokens, answer }).expect("the model's task lives as long as its queue");
@@ -84,7 +86,7 @@ impl Embedder {
         }
         let mut vectors = Vec::new();
         for answer in answers {
-            vectors.push(answer.await.expect("every text is answered")?);
+            vectors.push(answer.await.expect("every text is answered").map_err(Wrong::Broke)?);
         }
         Ok(vectors)
     }

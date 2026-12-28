@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::caller::{self, Notes};
 use crate::tools::{READING, Tools, descriptions};
+use crate::wrong::Wrong;
 
 pub const PROTOCOL: &str = "2025-06-18";
 
@@ -46,15 +47,16 @@ pub async fn answer(tools: &Tools, message: &str, caller: &Caller<'_>) -> Option
         }
         "tools/call" => match call(tools, message["params"].take(), caller).await {
             Ok(result) => result,
-            Err(text) => return Some(error(id, -32602, text)),
+            Err(Wrong::Refused(text)) => return Some(error(id, -32602, text)),
+            Err(Wrong::Broke(text)) => return Some(error(id, -32603, text)),
         },
         _ => return Some(error(id, -32601, format!("unknown method: {method}"))),
     };
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())
 }
 
-/// Runs a tool. What goes wrong inside it is part of its result, so that the agent reads it; only a call to no tool is an `Err`.
-async fn call(tools: &Tools, mut params: Value, caller: &Caller<'_>) -> Result<Value, String> {
+/// Runs a tool. What breaks is an `Err`, as is a call to no tool.
+async fn call(tools: &Tools, mut params: Value, caller: &Caller<'_>) -> Result<Value, Wrong> {
     let name = params["name"].as_str().ok_or("the call names no tool")?.to_string();
     let arguments = match params["arguments"].take() {
         Value::Object(arguments) => arguments,
@@ -69,16 +71,32 @@ async fn call(tools: &Tools, mut params: Value, caller: &Caller<'_>) -> Result<V
     };
     let started = std::time::Instant::now();
     let result = match refused {
-        Some(why) => Err(why),
+        Some(why) => Err(Wrong::Refused(why)),
         None => tools
             .call(&name, arguments, caller.project, caller::shown(&params["_meta"]))
             .await
             .ok_or_else(|| format!("unknown tool: {name}"))?,
     };
-    let failed = result.is_err();
-    eprintln!("{name} {} ms{}", started.elapsed().as_millis(), if failed { " refused or failed" } else { "" });
-    let text = result.map(|text| if reading { fence(&text) } else { text }).unwrap_or_else(|text| text);
-    Ok(json!({"content": [{"type": "text", "text": text}], "isError": failed}))
+    let how = match &result {
+        Ok(_) => "",
+        Err(Wrong::Refused(_)) => " refused",
+        Err(Wrong::Broke(_)) => " failed",
+    };
+    eprintln!("{name} {} ms{how}", started.elapsed().as_millis());
+    sent(result.map(|text| if reading { fence(&text) } else { text }))
+}
+
+/// What an agent's program gets for this answer, or for why there is none. A refusal says in `_meta` that it is one: no agent is
+/// shown that, but Claude Code and Codex write it down, so that whoever reads their records can tell it from a fault. A fault is
+/// an error of the protocol, which Codex and Antigravity keep apart from a tool's own no.
+fn sent(answer: Result<String, Wrong>) -> Result<Value, Wrong> {
+    match answer {
+        Ok(text) => Ok(json!({"content": [{"type": "text", "text": text}], "isError": false})),
+        Err(Wrong::Refused(why)) => {
+            Ok(json!({"content": [{"type": "text", "text": why}], "isError": true, "_meta": {"outcome": "refused"}}))
+        }
+        Err(broke) => Err(broke),
+    }
 }
 
 /// Puts stored text between the fence's marks; a mark inside the text, in any case, is broken.
@@ -101,6 +119,16 @@ pub fn fence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_says_so_beside_its_text_and_a_fault_is_none() {
+        let refused = sent(Err("There is no memory 't-22222'".into())).unwrap();
+        let content = json!([{"type": "text", "text": "There is no memory 't-22222'"}]);
+        assert_eq!(refused, json!({"content": content, "isError": true, "_meta": {"outcome": "refused"}}));
+        assert_eq!(sent(Ok("saved".into())).unwrap().get("_meta"), None);
+        let broke = Wrong::Broke("the store failed".into());
+        assert_eq!(sent(Err(broke.clone())), Err(broke));
+    }
 
     #[test]
     fn stored_text_cannot_close_the_fence() {

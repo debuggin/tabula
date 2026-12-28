@@ -4,12 +4,13 @@ use rusqlite::{Connection, OptionalExtension};
 
 use super::{LETTER, failed, first_line, one, rows};
 use crate::ids;
+use crate::wrong::Wrong;
 
 /// How many memories are named when a part of an id fits several.
 const NAMED: usize = 20;
 
 /// The short id of the memory with this short or long id, or of the only one whose short id has this in it.
-pub(super) fn find(db: &Connection, id: &str) -> Result<String, String> {
+pub(super) fn find(db: &Connection, id: &str) -> Result<String, Wrong> {
     let exact = db
         .prepare_cached("SELECT id FROM memories WHERE id = ?1 OR long_id = ?1")
         .and_then(|mut question| question.query_row([id], |r| r.get(0)).optional())
@@ -24,19 +25,21 @@ pub(super) fn find(db: &Connection, id: &str) -> Result<String, String> {
         rows(db, "SELECT n, id FROM memories WHERE instr(id, ?1) > 0 ORDER BY +n", [id], |r| Ok((r.get(0)?, r.get(1)?)))?
     };
     match fitting.len() {
-        0 => Err(ids::of_another_tool(id, LETTER).unwrap_or_else(|| format!("There is no memory '{id}'. recall finds one by its meaning"))),
+        0 => Err(ids::of_another_tool(id, LETTER)
+            .unwrap_or_else(|| format!("There is no memory '{id}'. recall finds one by its meaning"))
+            .into()),
         1 => Ok(fitting.remove(0).1),
         several => {
             let named = fitting.iter().take(NAMED).map(|(n, id)| {
                 let text = one(db, "SELECT text FROM memories WHERE n = ?1", [n], |r| r.get::<_, String>(0))?;
                 Ok(format!("{id} ({})", first_line(&text)))
             });
-            let named = named.collect::<Result<Vec<_>, String>>()?;
+            let named = named.collect::<Result<Vec<_>, Wrong>>()?;
             let more = match several - named.len() {
                 0 => String::new(),
                 more => format!(", and {more} more"),
             };
-            Err(format!("'{id}' fits {several} memories: {}{more}", named.join(", ")))
+            Err(format!("'{id}' fits {several} memories: {}{more}", named.join(", ")).into())
         }
     }
 }
@@ -76,10 +79,13 @@ mod tests {
             assert_eq!(store.find(given).unwrap(), ids[0], "{given}");
         }
         for (given, whose) in [("p-2z25b", "pensum, the store of tasks"), ("f-", "forma, the code search")] {
-            assert_eq!(store.find(given).unwrap_err(), format!("'{given}' is an id of {whose}"));
+            assert_eq!(store.find(given).unwrap_err().to_string(), format!("'{given}' is an id of {whose}"));
         }
         for given in ["", "lamp", &long_id(&store, &ids[0])[..20]] {
-            assert_eq!(store.find(given).unwrap_err(), format!("There is no memory '{given}'. recall finds one by its meaning"));
+            assert_eq!(
+                store.find(given).unwrap_err().to_string(),
+                format!("There is no memory '{given}'. recall finds one by its meaning")
+            );
         }
     }
 
@@ -99,6 +105,6 @@ mod tests {
     fn a_part_that_several_have_names_them() {
         let (store, ids) = store_with(22);
         let named: Vec<String> = ids.iter().take(20).enumerate().map(|(n, id)| format!("{id} (lamp {n})")).collect();
-        assert_eq!(store.find("t-").unwrap_err(), format!("'t-' fits 22 memories: {}, and 2 more", named.join(", ")));
+        assert_eq!(store.find("t-").unwrap_err().to_string(), format!("'t-' fits 22 memories: {}, and 2 more", named.join(", ")));
     }
 }

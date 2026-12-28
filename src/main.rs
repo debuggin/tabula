@@ -17,6 +17,7 @@ mod ids;
 mod mcp;
 mod store;
 mod tools;
+mod wrong;
 
 use std::path::PathBuf;
 use std::sync::Arc;

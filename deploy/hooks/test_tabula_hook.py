@@ -352,6 +352,11 @@ class Harm(HookTest):
         self.answers(ValueError("questions is missing"))
         self.suffers("tabula: it refuses recall: questions is missing")
 
+    def test_fails_at_the_call(self):
+        body = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": "the store failed"}}
+        self.answers(lambda handler: send(handler, json.dumps(body).encode()))
+        self.suffers("tabula: it fails at recall: the store failed")
+
     def test_nonsense(self):
         for body in (
             b"",

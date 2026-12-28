@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::embed::{Embedder, WAY};
 use crate::ids;
+use crate::wrong::Wrong;
 
 mod find;
 mod moves;
@@ -153,22 +154,22 @@ fn memory(row: &Row) -> rusqlite::Result<Memory> {
     })
 }
 
-fn failed(e: rusqlite::Error) -> String {
-    format!("the store failed: {e}")
+fn failed(e: rusqlite::Error) -> Wrong {
+    Wrong::Broke(format!("the store failed: {e}"))
 }
 
 /// Runs a statement that changes something; says how many rows.
-fn run(db: &Connection, sql: &str, values: impl Params) -> Result<usize, String> {
+fn run(db: &Connection, sql: &str, values: impl Params) -> Result<usize, Wrong> {
     db.prepare_cached(sql).and_then(|mut statement| statement.execute(values)).map_err(failed)
 }
 
 /// All rows that a question finds.
-fn rows<T>(db: &Connection, sql: &str, values: impl Params, row: impl FnMut(&Row) -> rusqlite::Result<T>) -> Result<Vec<T>, String> {
+fn rows<T>(db: &Connection, sql: &str, values: impl Params, row: impl FnMut(&Row) -> rusqlite::Result<T>) -> Result<Vec<T>, Wrong> {
     db.prepare_cached(sql).and_then(|mut question| question.query_map(values, row)?.collect()).map_err(failed)
 }
 
 /// The one row that a question finds.
-fn one<T>(db: &Connection, sql: &str, values: impl Params, row: impl FnOnce(&Row) -> rusqlite::Result<T>) -> Result<T, String> {
+fn one<T>(db: &Connection, sql: &str, values: impl Params, row: impl FnOnce(&Row) -> rusqlite::Result<T>) -> Result<T, Wrong> {
     db.prepare_cached(sql).and_then(|mut question| question.query_row(values, row)).map_err(failed)
 }
 
@@ -209,30 +210,30 @@ fn found(row: &Row) -> rusqlite::Result<(i64, Found)> {
     Ok((row.get(0)?, Found { project: row.get(1)?, vector }))
 }
 
-fn by_id(db: &Connection, id: &str) -> Result<Memory, String> {
+fn by_id(db: &Connection, id: &str) -> Result<Memory, Wrong> {
     one(db, "SELECT * FROM memories_shown WHERE id = ?1", [id], memory)
 }
 
 /// The number of a project; none when there was never a memory in it.
-fn project_number(db: &Connection, name: &str) -> Result<Option<i64>, String> {
+fn project_number(db: &Connection, name: &str) -> Result<Option<i64>, Wrong> {
     Ok(rows(db, "SELECT n FROM projects WHERE name = ?1", [name], |r| r.get(0))?.pop())
 }
 
 /// What a memory in this place holds as its project; a project that is new is made.
-fn place_number(db: &Connection, place: Place) -> Result<Option<i64>, String> {
+fn place_number(db: &Connection, place: Place) -> Result<Option<i64>, Wrong> {
     let Some(name) = place.project() else { return Ok(None) };
     run(db, "INSERT INTO projects (name) VALUES (?1) ON CONFLICT DO NOTHING", [name])?;
     project_number(db, name)
 }
 
 /// The memories linked to this one, in the order they were linked.
-fn links(db: &Connection, n: i64) -> Result<Vec<Memory>, String> {
+fn links(db: &Connection, n: i64) -> Result<Vec<Memory>, Wrong> {
     let sql = "SELECT m.* FROM linked l JOIN memories_shown m ON m.n = l.other WHERE l.memory = ?1 ORDER BY l.created_at, m.n";
     rows(db, sql, [n], memory)
 }
 
 /// The memory, refused when it is gone.
-fn living(db: &Connection, id: &str) -> Result<Memory, String> {
+fn living(db: &Connection, id: &str) -> Result<Memory, Wrong> {
     let found = by_id(db, id)?;
     if found.gone_at.is_none() {
         return Ok(found);
@@ -240,23 +241,24 @@ fn living(db: &Connection, id: &str) -> Result<Memory, String> {
     let sql = "SELECT m.id FROM history h JOIN memories m ON m.n = h.other
          WHERE h.memory = ?1 AND h.event = 'replaced' ORDER BY h.n DESC LIMIT 1";
     let newer: Option<String> = rows(db, sql, [found.n], |r| r.get(0))?.pop();
-    Err(match newer {
+    let why = match newer {
         Some(newer) => format!("{id} was replaced by {newer}"),
         None => format!("{id} was forgotten"),
-    })
+    };
+    Err(why.into())
 }
 
-fn record(db: &Connection, n: i64, event: &str, other: Option<i64>, reason: Option<&str>, old_text: Option<&str>) -> Result<(), String> {
+fn record(db: &Connection, n: i64, event: &str, other: Option<i64>, reason: Option<&str>, old_text: Option<&str>) -> Result<(), Wrong> {
     let sql = "INSERT INTO history (memory, at, event, other, reason, old_text) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
     run(db, sql, params![n, now(), event, other, reason, old_text]).map(drop)
 }
 
-fn take_out(db: &Connection, n: i64, at: &str) -> Result<(), String> {
+fn take_out(db: &Connection, n: i64, at: &str) -> Result<(), Wrong> {
     run(db, "UPDATE memories SET gone_at = ?2 WHERE n = ?1", params![n, at]).map(drop)
 }
 
 /// The place that was given, or the one that all these memories have.
-fn common_place<'a>(given: Option<Place<'a>>, memories: impl Iterator<Item = &'a Memory>) -> Result<Option<Place<'a>>, String> {
+fn common_place<'a>(given: Option<Place<'a>>, memories: impl Iterator<Item = &'a Memory>) -> Result<Option<Place<'a>>, Wrong> {
     if given.is_some() {
         return Ok(given);
     }
@@ -268,7 +270,7 @@ fn common_place<'a>(given: Option<Place<'a>>, memories: impl Iterator<Item = &'a
 }
 
 /// The memory `n` takes the place of `old`: they are gone, and their links to living memories pass to it.
-fn take_place(db: &Connection, n: i64, old: &[Memory], reason: Option<&str>) -> Result<(), String> {
+fn take_place(db: &Connection, n: i64, old: &[Memory], reason: Option<&str>) -> Result<(), Wrong> {
     let at = now();
     for memory in old {
         take_out(db, memory.n, &at)?;
@@ -336,7 +338,7 @@ impl Store {
     }
 
     /// Makes a change, all of it or nothing. The work names the memories that are found in another way after it, or no longer.
-    fn write<T>(&mut self, work: impl FnOnce(&Transaction, &mut Vec<i64>) -> Result<T, String>) -> Result<T, String> {
+    fn write<T>(&mut self, work: impl FnOnce(&Transaction, &mut Vec<i64>) -> Result<T, Wrong>) -> Result<T, Wrong> {
         let change = self.db.transaction().map_err(failed)?;
         let mut changed = Vec::new();
         let done = work(&change, &mut changed)?;
@@ -353,18 +355,18 @@ impl Store {
     }
 
     /// The id of the memory with this short or long id, or of the only one whose short id has this in it.
-    pub fn find(&self, id: &str) -> Result<String, String> {
+    pub fn find(&self, id: &str) -> Result<String, Wrong> {
         find::find(&self.db, id)
     }
 
     /// The projects that have a memory, also one that is gone.
-    pub fn projects(&self) -> Result<Vec<String>, String> {
+    pub fn projects(&self) -> Result<Vec<String>, Wrong> {
         let sql = "SELECT name FROM projects p WHERE EXISTS (SELECT 1 FROM memories WHERE project = p.n) ORDER BY name";
         rows(&self.db, sql, [], |r| r.get(0))
     }
 
     /// The two values of `SEEN` for one who looks from `project`.
-    fn seen(&self, project: Option<&str>) -> Result<(bool, Option<i64>), String> {
+    fn seen(&self, project: Option<&str>) -> Result<(bool, Option<i64>), Wrong> {
         Ok(match project {
             None => (true, None),
             Some(name) => (false, project_number(&self.db, name)?),
@@ -372,7 +374,7 @@ impl Store {
     }
 
     /// The memories seen from `project` that are most like the question, the best first.
-    pub fn by_meaning(&self, question: &[f32], project: Option<&str>, limit: usize) -> Result<Vec<Hit>, String> {
+    pub fn by_meaning(&self, question: &[f32], project: Option<&str>, limit: usize) -> Result<Vec<Hit>, Wrong> {
         let (all, project) = self.seen(project)?;
         let seen = self.found.iter().filter(|(_, f)| all || f.project.is_none() || f.project == project);
         let scores = nearest(seen.map(|(n, f)| (likeness(question, &f.vector), *n)).collect(), limit);
@@ -382,7 +384,7 @@ impl Store {
 
     /// The project that most of the memories nearest to this vector are in; of two with as many, the one with the nearest.
     /// None while there are too few memories to tell by: in all projects, or in the caller's own, which could not be the most.
-    pub fn nearest_project(&self, embedding: &[f32], own: Option<&str>) -> Result<Option<String>, String> {
+    pub fn nearest_project(&self, embedding: &[f32], own: Option<&str>) -> Result<Option<String>, Wrong> {
         if let Some(own) = own {
             let own = project_number(&self.db, own)?;
             if own.is_none() || self.found.values().filter(|f| f.project == own).count() < NEAREST {
@@ -402,7 +404,7 @@ impl Store {
     }
 
     /// The memories that hold these words side by side, or, when none does, any of them; the best first.
-    pub fn by_words(&self, words: &str, project: Option<&str>, limit: usize) -> Result<Vec<Hit>, String> {
+    pub fn by_words(&self, words: &str, project: Option<&str>, limit: usize) -> Result<Vec<Hit>, Wrong> {
         let quoted = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
         let any = words.split_whitespace().map(quoted).collect::<Vec<_>>().join(" OR ");
         let (all, project) = self.seen(project)?;
@@ -420,13 +422,13 @@ impl Store {
     }
 
     /// The living memories of `project`, or of every project, that are linked to this one.
-    pub fn linked_in(&self, project: Option<&str>, memory: &Memory) -> Result<Vec<Memory>, String> {
+    pub fn linked_in(&self, project: Option<&str>, memory: &Memory) -> Result<Vec<Memory>, Wrong> {
         let there = |m: &Memory| m.project.is_some() && (project.is_none() || m.project.as_deref() == project);
         Ok(links(&self.db, memory.n)?.into_iter().filter(|m| m.gone_at.is_none() && there(m)).collect())
     }
 
     /// A memory, those it is linked to, and everything that happened to it, the oldest first.
-    pub fn read(&self, id: &str) -> Result<(Memory, Vec<Memory>, Vec<Event>), String> {
+    pub fn read(&self, id: &str) -> Result<(Memory, Vec<Memory>, Vec<Event>), Wrong> {
         let db = &self.db;
         let found = by_id(db, id)?;
         let links = links(db, found.n)?;
@@ -440,7 +442,7 @@ impl Store {
     }
 
     /// One page of the memories seen from `project`, the newest first, and how many there are in all.
-    pub fn list(&self, project: Option<&str>, global: Option<bool>, offset: usize, limit: usize) -> Result<(Vec<Memory>, usize), String> {
+    pub fn list(&self, project: Option<&str>, global: Option<bool>, offset: usize, limit: usize) -> Result<(Vec<Memory>, usize), Wrong> {
         let (all, project) = self.seen(project)?;
         let which = format!("{SEEN} AND (?3 IS NULL OR (m.project IS NULL) = ?3)");
         let count = format!("SELECT count(*) FROM memories m WHERE {which}");
@@ -455,7 +457,7 @@ impl Store {
     }
 
     /// Stores a memory. It takes over the place and the links of those it replaces, and these are gone.
-    pub fn remember(&mut self, new: &New) -> Result<Memory, String> {
+    pub fn remember(&mut self, new: &New) -> Result<Memory, Wrong> {
         self.write(|db, changed| {
             let old = new.replaces.iter().map(|id| living(db, id)).collect::<Result<Vec<_>, _>>()?;
             let place = common_place(new.place, old.iter())?
@@ -474,7 +476,7 @@ impl Store {
     }
 
     /// Changes a memory under its id; the old text goes to its history. It takes the place of those it replaces.
-    pub fn change(&mut self, id: &str, change: &Change) -> Result<Memory, String> {
+    pub fn change(&mut self, id: &str, change: &Change) -> Result<Memory, Wrong> {
         if change.replaces.iter().any(|other| other == id) {
             return Err("a memory does not replace itself: give the new text in text".into());
         }
@@ -514,7 +516,7 @@ impl Store {
         })
     }
 
-    pub fn forget(&mut self, id: &str, reason: &str) -> Result<(), String> {
+    pub fn forget(&mut self, id: &str, reason: &str) -> Result<(), Wrong> {
         self.write(|db, changed| {
             let n = living(db, id)?.n;
             take_out(db, n, &now())?;
@@ -524,7 +526,7 @@ impl Store {
     }
 
     /// False: the link was there already.
-    pub fn link(&mut self, one: &str, other: &str) -> Result<bool, String> {
+    pub fn link(&mut self, one: &str, other: &str) -> Result<bool, Wrong> {
         if one == other {
             return Err("a memory is not linked to itself".into());
         }

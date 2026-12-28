@@ -22,7 +22,10 @@ def tool(name, **arguments):
     req = urllib.request.Request(URL + "/mcp", data=json.dumps(body).encode(),
                                  headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=300) as resp:
-        result = json.loads(resp.read())["result"]
+        answer = json.loads(resp.read())
+    if "error" in answer:
+        sys.exit(f"{name}: {answer['error']['message']}")
+    result = answer["result"]
     text = result["content"][0]["text"]
     if result["isError"]:
         sys.exit(f"{name}: {text}")

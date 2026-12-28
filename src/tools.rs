@@ -8,6 +8,7 @@ use crate::broad::{self, Broad};
 use crate::embed::Embedder;
 use crate::mcp::fence;
 use crate::store::{Change, Hit, Memory, New, Owner, Place, Store, first_line};
+use crate::wrong::Wrong;
 
 /// How long a memory is meant to be, and the most characters it may have.
 ///
@@ -193,7 +194,7 @@ impl Tools {
         arguments: Map<String, Value>,
         own_project: Option<&str>,
         most: usize,
-    ) -> Option<Result<String, String>> {
+    ) -> Option<Result<String, Wrong>> {
         let given = Arguments(arguments);
         let own_project = own_project.map(str::to_string);
         Some(match name {
@@ -208,7 +209,7 @@ impl Tools {
         })
     }
 
-    async fn recall(&self, mut given: Arguments, most: usize) -> Result<String, String> {
+    async fn recall(&self, mut given: Arguments, most: usize) -> Result<String, Wrong> {
         let questions = given.texts("questions")?;
         let exact = given.flag("exact")?.unwrap_or(false);
         let project = given.text("project")?;
@@ -221,7 +222,7 @@ impl Tools {
         self.store.with(move |store| recalled(store, &questions, vectors.as_deref(), project, limit, most)).await
     }
 
-    async fn read(&self, mut given: Arguments, most: usize) -> Result<String, String> {
+    async fn read(&self, mut given: Arguments, most: usize) -> Result<String, Wrong> {
         let mut ids = given.texts("ids")?;
         // Hooks and older callers give one by itself.
         ids.extend(given.text("id")?);
@@ -234,14 +235,14 @@ impl Tools {
     }
 
     /// Refuses a text that makes no good memory, and says everything that is wrong with it.
-    async fn check(&self, text: &str) -> Result<(), String> {
+    async fn check(&self, text: &str) -> Result<(), Wrong> {
         // A text that is short enough can always be asked about.
-        let several =
-            text.len() <= broad::LONGEST && self.broad.holds_several(text).await.map_err(|e| format!("Nothing was saved: {e}"))?;
-        judged(text, several)
+        let several = text.len() <= broad::LONGEST
+            && self.broad.holds_several(text).await.map_err(|e| Wrong::Broke(format!("Nothing was saved: {e}")))?;
+        Ok(judged(text, several)?)
     }
 
-    async fn remember(&self, mut given: Arguments, own_project: Option<String>) -> Result<String, String> {
+    async fn remember(&self, mut given: Arguments, own_project: Option<String>) -> Result<String, Wrong> {
         let text = given.needed("text")?;
         let replaces = given.texts("replaces")?;
         let (reason, source) = (given.text("reason")?, given.text("source")?);
@@ -276,7 +277,7 @@ impl Tools {
                 };
                 let mut near = store.by_meaning(&embedding, stored.project.as_deref().or(own_project.as_deref()), 4)?;
                 near.retain(|hit| hit.memory.id != stored.id);
-                Ok::<_, String>((answer, stored.id, near))
+                Ok::<_, Wrong>((answer, stored.id, near))
             })
             .await?;
         // The memory is saved, whatever becomes of this.
@@ -291,7 +292,7 @@ impl Tools {
         Ok(answer)
     }
 
-    async fn change(&self, mut given: Arguments, own_project: Option<String>) -> Result<String, String> {
+    async fn change(&self, mut given: Arguments, own_project: Option<String>) -> Result<String, Wrong> {
         let id = given.needed("id")?;
         let (text, reason, source) = (given.text("text")?, given.text("reason")?, given.text("source")?);
         let replaces = given.texts("replaces")?;
@@ -326,7 +327,7 @@ impl Tools {
             .await
     }
 
-    async fn forget(&self, mut given: Arguments) -> Result<String, String> {
+    async fn forget(&self, mut given: Arguments) -> Result<String, Wrong> {
         let (id, reason) = (given.needed("id")?, given.needed("reason")?);
         given.done()?;
         self.store
@@ -338,7 +339,7 @@ impl Tools {
             .await
     }
 
-    async fn link(&self, mut given: Arguments) -> Result<String, String> {
+    async fn link(&self, mut given: Arguments) -> Result<String, Wrong> {
         let (id, to) = (given.needed("id")?, given.needed("to")?);
         given.done()?;
         self.store
@@ -350,7 +351,7 @@ impl Tools {
             .await
     }
 
-    async fn list(&self, mut given: Arguments, own: Option<String>, most: usize) -> Result<String, String> {
+    async fn list(&self, mut given: Arguments, own: Option<String>, most: usize) -> Result<String, Wrong> {
         let (project, global) = (given.text("project")?, given.flag("global")?);
         let (offset, limit) = (given.number("offset", 0)?.unwrap_or(0), given.number("limit", 1)?.unwrap_or(100));
         given.done()?;
@@ -367,14 +368,14 @@ impl Tools {
 
 /// Each memory whole, in the order asked. One that is not there is named in its place and holds back none of the others. As the
 /// agent gets it, with the fence, the answer has at most `most` bytes, but never less than the first; what has no room is named.
-fn read(store: &Store, ids: &[String], old_texts: bool, most: usize) -> Result<String, String> {
+fn read(store: &Store, ids: &[String], old_texts: bool, most: usize) -> Result<String, Wrong> {
     if let [id] = ids {
         return whole(store, id, old_texts);
     }
     let mut answer = String::new();
     for (n, id) in ids.iter().enumerate() {
         let between = if n > 0 { "\n" } else { "" };
-        let one = format!("{between}## {}. {id}\n{}", n + 1, whole(store, id, old_texts).unwrap_or_else(|why| why));
+        let one = format!("{between}## {}. {id}\n{}", n + 1, whole(store, id, old_texts).unwrap_or_else(|why| why.to_string()));
         let left_out = |from: usize| match &ids[from..] {
             [] => String::new(),
             ids => format!("\nLeft out, to be read in another call: {}", ids.join(", ")),
@@ -388,7 +389,7 @@ fn read(store: &Store, ids: &[String], old_texts: bool, most: usize) -> Result<S
 }
 
 /// A memory with where it comes from, its links and its history.
-fn whole(store: &Store, id: &str, old_texts: bool) -> Result<String, String> {
+fn whole(store: &Store, id: &str, old_texts: bool) -> Result<String, Wrong> {
     let id = store.find(id)?;
     let (memory, links, events) = store.read(&id)?;
     let mut answer = vec![format!("{}\ncreated {}", head(&memory), memory.created_at)];
@@ -425,7 +426,7 @@ fn recalled(
     project: Option<String>,
     limit: usize,
     most: usize,
-) -> Result<String, String> {
+) -> Result<String, Wrong> {
     let mut answer = Vec::new();
     let project = view(store, project, None, &mut answer)?;
     let mut found = Vec::new();
@@ -520,7 +521,7 @@ fn listed(before: &[String], mut page: Vec<Memory>, offset: usize, total: usize,
 
 /// The project to look from. One that no memory is in is refused when the call gives it; when the agent's settings name it,
 /// it may be new and the answer says so. Either way a slip does not look like an empty answer.
-fn view(store: &Store, given: Option<String>, own: Option<&str>, answer: &mut Vec<String>) -> Result<Option<String>, String> {
+fn view(store: &Store, given: Option<String>, own: Option<&str>, answer: &mut Vec<String>) -> Result<Option<String>, Wrong> {
     let known = store.projects()?;
     match given.as_deref().or(own) {
         Some(project) if !known.iter().any(|k| k == project) => {
@@ -529,7 +530,7 @@ fn view(store: &Store, given: Option<String>, own: Option<&str>, answer: &mut Ve
                 known => format!("no memory is in the project {project}; there are: {}", known.join(", ")),
             };
             if given.is_some() {
-                return Err(said);
+                return Err(said.into());
             }
             answer.push(format!("{said}. Your settings name it; only global memories can be found."));
             Ok(Some(project.to_string()))
@@ -538,7 +539,7 @@ fn view(store: &Store, given: Option<String>, own: Option<&str>, answer: &mut Ve
     }
 }
 
-fn replaced(store: &Store, starts: &[String]) -> Result<Vec<String>, String> {
+fn replaced(store: &Store, starts: &[String]) -> Result<Vec<String>, Wrong> {
     let mut ids = starts.iter().map(|id| store.find(id)).collect::<Result<Vec<_>, _>>()?;
     ids.sort();
     ids.dedup();
@@ -546,7 +547,7 @@ fn replaced(store: &Store, starts: &[String]) -> Result<Vec<String>, String> {
 }
 
 /// Where the call says that a memory belongs; none when it says nothing.
-fn given_place<'a>(global: Option<bool>, project: Option<&'a str>, own: Option<&'a str>) -> Result<Option<Place<'a>>, String> {
+fn given_place<'a>(global: Option<bool>, project: Option<&'a str>, own: Option<&'a str>) -> Result<Option<Place<'a>>, Wrong> {
     match (global, project) {
         (Some(true), Some(_)) => Err("a memory is global or in one project, never both: give global: true or project".into()),
         (Some(true), None) => Ok(Some(Place::Global)),
@@ -664,7 +665,7 @@ mod tests {
     }
 
     /// The answer to a question that is most like the memory with this number.
-    fn asked(store: &Store, n: usize, project: Option<&str>, limit: usize) -> Result<String, String> {
+    fn asked(store: &Store, n: usize, project: Option<&str>, limit: usize) -> Result<String, Wrong> {
         recalled(store, &["which lamp?".into()], Some(&[along(n)]), project.map(str::to_string), limit, usize::MAX)
     }
 
@@ -808,7 +809,7 @@ mod tests {
         let missing = "t-zzzzz".to_string();
         let ids = [alpha.clone(), missing.clone(), beta.clone(), rule.clone()];
         let answer = read(&store, &ids, false, usize::MAX).unwrap();
-        let parts = [&alone(&alpha).unwrap(), &alone(&missing).unwrap_err(), &alone(&beta).unwrap(), &alone(&rule).unwrap()];
+        let parts = [&alone(&alpha).unwrap(), &alone(&missing).unwrap_err().to_string(), &alone(&beta).unwrap(), &alone(&rule).unwrap()];
         let parts: Vec<String> = parts.iter().zip(&ids).enumerate().map(|(n, (part, id))| format!("## {}. {id}\n{part}", n + 1)).collect();
         assert_eq!(answer, parts.join("\n"));
         assert!(parts[0].contains(&format!("replaced by {violet} | it was painted")), "{answer}");
@@ -919,13 +920,16 @@ mod tests {
         let (store, [_, alpha, beta]) = store();
         let answer = asked(&store, 2, Some("beta"), 10).unwrap();
         assert!(!answer.contains(&format!("{alpha} 1.00")) && answer.contains(&format!("{beta} 0.00 beta | ")), "{answer}");
-        assert_eq!(asked(&store, 2, Some("gamma"), 10).unwrap_err(), "no memory is in the project gamma; there are: alpha, beta");
+        assert_eq!(
+            asked(&store, 2, Some("gamma"), 10).unwrap_err().to_string(),
+            "no memory is in the project gamma; there are: alpha, beta"
+        );
     }
 
     #[test]
     fn a_store_without_memories_announces_no_list() {
         let store = Store::open(std::path::Path::new(":memory:")).unwrap();
-        assert_eq!(asked(&store, 1, Some("gamma"), 10).unwrap_err(), "no memory is in the project gamma, nor in any other yet");
+        assert_eq!(asked(&store, 1, Some("gamma"), 10).unwrap_err().to_string(), "no memory is in the project gamma, nor in any other yet");
         assert_eq!(listed(&[], Vec::new(), 0, 0, usize::MAX), "no memories");
     }
 }

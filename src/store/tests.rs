@@ -45,7 +45,7 @@ pub(super) fn asked() -> Store {
     assert!(store.link(&one, &two).unwrap());
     assert!(!store.link(&two, &one).unwrap());
     let four = store.remember(&new("a red lamp", &along(4), Some("beta"), std::slice::from_ref(&one))).unwrap().id;
-    assert_eq!(store.forget(&one, "why").unwrap_err(), format!("{one} was replaced by {four}"));
+    assert_eq!(store.forget(&one, "why").unwrap_err().to_string(), format!("{one} was replaced by {four}"));
     let vector = along(5);
     let change = Change {
         text: Some(("a white lamp", &vector)),
@@ -227,4 +227,12 @@ fn the_connection_is_set_as_it_should_be() {
     assert_eq!(["journal_mode", "synchronous", "foreign_keys", "user_version"].map(setting), ["wal", "2", "1", "3"]);
     drop(store);
     std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn what_the_tables_cannot_do_is_a_fault_and_what_is_asked_wrongly_is_refused() {
+    let store = store();
+    assert!(matches!(store.find("t-22222"), Err(Wrong::Refused(_))));
+    store.db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE memories;").unwrap();
+    assert!(matches!(store.find("t-22222"), Err(Wrong::Broke(_))));
 }
