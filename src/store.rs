@@ -8,6 +8,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, Params, Row, Transaction, params};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 
 use crate::embed::{Embedder, WAY};
 use crate::ids;
@@ -114,9 +115,10 @@ type Work = Box<dyn FnOnce(&mut Store) + Send>;
 pub struct Owner(mpsc::UnboundedSender<Work>);
 
 impl Owner {
-    pub fn new(mut store: Store) -> Self {
+    /// The task ends when nobody can send it work any more: what was sent is then done and the file closed.
+    pub fn new(mut store: Store) -> (Self, JoinHandle<Result<(), String>>) {
         let (queue, mut waiting) = mpsc::unbounded_channel::<Work>();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             while let Some(work) = waiting.recv().await {
                 // SQLite knows only calls that wait for the disk, so they are kept off the threads that serve.
                 let done = tokio::task::spawn_blocking(move || {
@@ -125,8 +127,11 @@ impl Owner {
                 });
                 store = done.await.expect("a panic ends the program");
             }
+            // SQLite brings the changes that still stand in the file beside it into the store, and removes that file.
+            let closed = tokio::task::spawn_blocking(move || store.db.close().map_err(|(_, e)| format!("close the store: {e}")));
+            closed.await.expect("a panic ends the program")
         });
-        Self(queue)
+        (Self(queue), task)
     }
 
     pub async fn with<T: Send + 'static>(&self, work: impl FnOnce(&mut Store) -> T + Send + 'static) -> T {

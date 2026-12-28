@@ -38,7 +38,9 @@ RW=$(read_token live-token-rw.txt)
 RO=$(read_token live-token-ro.txt)
 [ -n "$RW" ] && [ -n "$RO" ] || { echo "run_live: a token file in $TABULA_CREDENTIALS is empty" >&2; exit 1; }
 
-docker run -d --name "$NAME" --restart unless-stopped \
+# Asked to stop, the server first answers what runs. A save asks the model that checks it at most twice, and each time the
+# server gives it no more than 60 seconds; after its usual ten, Docker would kill the server in the middle of one.
+docker run -d --name "$NAME" --restart unless-stopped --stop-timeout 120 \
   -p 127.0.0.1:8769:8767 \
   -v "$VOLUME":/data \
   -e TABULA_AUTH_TOKEN="$RW" -e TABULA_READ_ONLY_TOKEN="$RO" \

@@ -28,6 +28,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use sha2::{Digest, Sha256};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 
 /// The longest message that is read.
 const LONGEST: usize = 1024 * 1024;
@@ -52,6 +54,8 @@ fn setting(name: &str) -> Result<String, String> {
 }
 
 async fn run() -> Result<(), String> {
+    // First of all, so that a wish to stop also counts while the models load.
+    let stop = told_to_stop().map_err(|e| format!("listen for the signal to stop: {e}"))?;
     let listen = setting("TABULA_LISTEN")?;
     let (full, read_only) = (digest(&setting("TABULA_AUTH_TOKEN")?), digest(&setting("TABULA_READ_ONLY_TOKEN")?));
     let mut store = store::Store::open(&PathBuf::from(setting("TABULA_STORE")?))?;
@@ -61,8 +65,8 @@ async fn run() -> Result<(), String> {
     if renewed > 0 {
         eprintln!("made {renewed} vectors anew");
     }
-    let app =
-        App { tools: tools::Tools { store: store::Owner::new(store), embedder, broad }, notes: caller::Notes::new(), full, read_only };
+    let (store, closed) = store::Owner::new(store);
+    let app = App { tools: tools::Tools { store, embedder, broad }, notes: caller::Notes::new(), full, read_only };
     // A note has the arguments of the call in it, and more.
     let told = post(told).layer(DefaultBodyLimit::max(2 * LONGEST));
     let routes = Router::new()
@@ -70,9 +74,50 @@ async fn run() -> Result<(), String> {
         .route("/mcp", post(mcp).layer(DefaultBodyLimit::max(LONGEST)))
         .route("/caller", told)
         .with_state(Arc::new(app));
-    let listener = tokio::net::TcpListener::bind(&listen).await.map_err(|e| format!("listen on {listen}: {e}"))?;
+    let listener = TcpListener::bind(&listen).await.map_err(|e| format!("listen on {listen}: {e}"))?;
     eprintln!("tabula {} on {listen}", env!("CARGO_PKG_VERSION"));
-    axum::serve(listener, routes).await.map_err(|e| format!("serve on {listen}: {e}"))
+    serve(listener, routes, stop, closed).await?;
+    eprintln!("tabula stopped");
+    Ok(())
+}
+
+/// Serves until `stop`. Then it takes no new calls, answers those that run, and returns once the store is `closed`.
+async fn serve(
+    listener: TcpListener,
+    routes: Router,
+    stop: impl Future<Output = ()> + Send + 'static,
+    closed: JoinHandle<Result<(), String>>,
+) -> Result<(), String> {
+    axum::serve(listener, routes).with_graceful_shutdown(stop).await.map_err(|e| format!("serve: {e}"))?;
+    closed.await.map_err(|e| format!("close the store: {e}"))?
+}
+
+/// What ends when the program is asked to stop. The first process of a container gets only the signals it listens for.
+#[cfg(unix)]
+fn told_to_stop() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (mut terminate, mut ctrl_c) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = ctrl_c.recv() => {}
+        }
+    })
+}
+
+#[cfg(windows)]
+fn told_to_stop() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::windows;
+    let (mut ctrl_c, mut ctrl_break) = (windows::ctrl_c()?, windows::ctrl_break()?);
+    let (mut close, mut shutdown) = (windows::ctrl_close()?, windows::ctrl_shutdown()?);
+    Ok(async move {
+        tokio::select! {
+            _ = ctrl_c.recv() => {}
+            _ = ctrl_break.recv() => {}
+            _ = close.recv() => {}
+            _ = shutdown.recv() => {}
+        }
+    })
 }
 
 fn digest(token: &str) -> [u8; 32] {
@@ -113,5 +158,88 @@ async fn mcp(State(app): State<Arc<App>>, headers: HeaderMap, message: String) -
     match mcp::answer(&app.tools, &message, &mcp::Caller { read_only, project, notes: &app.notes }).await {
         Some(answer) => (version, [(header::CONTENT_TYPE, "application/json")], answer).into_response(),
         None => (StatusCode::ACCEPTED, version).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+    use std::path::Path;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio::sync::oneshot;
+
+    use super::*;
+
+    async fn ask(address: SocketAddr, path: &str) -> TcpStream {
+        let mut line = TcpStream::connect(address).await.unwrap();
+        line.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).await.unwrap();
+        line
+    }
+
+    /// Whether SQLite's own files lie beside the store, as they do while it is open or when it was not closed.
+    fn is_open(file: &Path) -> bool {
+        ["-wal", "-shm"].iter().any(|end| PathBuf::from(format!("{}{end}", file.display())).exists())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn told_to_stop_it_answers_what_runs_and_closes_the_store() {
+        let file = std::env::temp_dir().join(format!("tabula-stop-{}.db", uuid::Uuid::now_v7()));
+        for is_called in [false, true] {
+            let (store, closed) = store::Owner::new(store::Store::open(&file).unwrap());
+            // A call to /slow has the store at work from `began` until `go`.
+            let (began, begun) = oneshot::channel();
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let work = std::sync::Mutex::new(Some((began, wait)));
+            let slow = async |State(app): State<Arc<(store::Owner, _)>>| {
+                let work: &std::sync::Mutex<Option<(oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>> = &app.1;
+                let (began, wait) = work.lock().unwrap().take().unwrap();
+                let done = app.0.with(move |_| {
+                    began.send(()).unwrap();
+                    wait.recv().unwrap();
+                    "done"
+                });
+                done.await
+            };
+            let routes = Router::new().route("/health", get("ok")).route("/slow", get(slow)).with_state(Arc::new((store, work)));
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (stop, stopped) = oneshot::channel::<()>();
+            let server = tokio::spawn(serve(listener, routes, async { _ = stopped.await }, closed));
+
+            // One line that is kept after an answer, and one on which nothing was ever said.
+            let mut kept = ask(address, "/health").await;
+            assert!(kept.read(&mut [0; 1000]).await.unwrap() > 0);
+            let _silent = TcpStream::connect(address).await.unwrap();
+            assert!(is_open(&file));
+            if is_called {
+                let mut line = ask(address, "/slow").await;
+                begun.await.unwrap();
+                stop.send(()).unwrap();
+                assert_eq!(kept.read(&mut [0; 1000]).await.unwrap(), 0, "it is closed while the call still runs");
+                assert!(!server.is_finished());
+                go.send(()).unwrap();
+                let mut answer = String::new();
+                line.read_to_string(&mut answer).await.unwrap();
+                assert!(answer.starts_with("HTTP/1.1 200 ") && answer.ends_with("done"), "{answer}");
+            } else {
+                stop.send(()).unwrap();
+            }
+            server.await.unwrap().unwrap();
+            assert!(!is_open(&file));
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn each_signal_to_stop_is_heard() {
+        for signal in ["TERM", "INT"] {
+            let stop = told_to_stop().unwrap();
+            let kill = format!("kill -{signal} {}", std::process::id());
+            assert!(std::process::Command::new("sh").args(["-c", &kill]).status().unwrap().success());
+            stop.await;
+        }
     }
 }
