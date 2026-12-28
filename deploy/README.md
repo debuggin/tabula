@@ -103,7 +103,7 @@ shows the beginning of each, otherwise the whole text:
 | When | What the agent is shown |
 |---|---|
 | After its context has been compacted | The memories it saved or changed since the previous compaction, and those it had looked up most often, each as it stands today |
-| When the user sends a message | The three memories closest to it that it has not read yet, closest first |
+| When the user sends a message | The three memories closest to it that it has not read yet, closest first; nothing when the message is only the notice that a background program or an agent has ended |
 | Before it instructs another agent, asks the user a question, or changes something with `git`, `rm`, `docker` or `taskkill` | The three memories closest to it that it has not read yet, closest first |
 
 The hook searches with the whole text and with each of its sentences, and leaves out what the agent has already read since

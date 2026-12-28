@@ -188,6 +188,26 @@ class Ordinary(HookTest):
         )
         self.assertEqual(self.tabula.asked[0][1]["questions"], ["Agent done The lamp hangs"])
 
+    def test_the_mere_notice_of_an_end_asks_nobody(self):
+        self.found = [("t-22223", 0.9, "one")]
+        ended = (
+            "<task-notification>\n<task-id>x1</task-id>\n<status>completed</status>\n<summary>Agent done</summary>\n"
+            "<result>The lamp\nhangs</result>\n</task-notification>"
+        )
+        for notice in (ended, f"{ended}\n{ended}\n", ended.replace("completed", "failed")):
+            self.assertEqual(self.message(notice), "")
+        self.assertEqual(self.tabula.asked, [])
+        event = "<task-notification>\n<summary>Monitor</summary>\n<event><status>up</status></event>\n</task-notification>"
+        for message in (
+            f"{ended}\nwho may take the lamp?",
+            f"you were told this:\n{ended}",
+            f"{ended}\nand then\n{ended}",
+            f"{ended}\n{event}",
+            event,
+        ):
+            self.transcript.write_text(BOUNDARY, "utf-8")
+            self.assertIn("t-22223", self.message(message), message)
+
     def test_an_act_that_changes_nothing_asks_nobody(self):
         for command in ("ls", "git status", "git log --grep=merge", "cat warm.txt", "echo rm", "git diff"):
             self.assertEqual(self.act("Bash", {"command": command}), "", command)
@@ -528,6 +548,29 @@ class Elsewhere(HookTest):
         message = "[Message] timestamp=1 sender=a priority=HIGH content=The lamp hangs\n</SYSTEM_MESSAGE>"
         self.antigravity(answer(), {"type": "SYSTEM_MESSAGE", "content": message})
         self.assertEqual(self.tabula.asked[-1][1]["questions"], ["The lamp hangs"])
+
+    def test_antigravity_at_the_mere_notice_of_an_end(self):
+        def message(content, sender="a1/task-7"):
+            text = f"<SYSTEM_MESSAGE>\n[Message] timestamp=1 sender={sender} priority=HIGH content={content}\n</SYSTEM_MESSAGE>"
+            return {"type": "SYSTEM_MESSAGE", "content": text}
+
+        def user(text):
+            return {"type": "USER_INPUT", "content": f"<USER_REQUEST>\n{text}\n</USER_REQUEST>"}
+
+        answer = {"type": "PLANNER_RESPONSE", "tool_calls": []}
+        ended = 'Task id "a1/task-7" finished with result:\nThe lamp hangs'
+        for notice in (ended, ended.replace("finished", "was canceled")):
+            self.assertEqual(self.antigravity(answer, message(notice)), "")
+        self.assertEqual(self.tabula.asked, [])
+        quoted = message(ended)["content"]
+        for records, question in (
+            ([message(ended), user("who may take it?")], "who may take it?"),
+            ([user(quoted)], " ".join(quoted.replace("<SYSTEM_MESSAGE>", "").replace("</SYSTEM_MESSAGE>", "").split())),
+            ([message(ended, sender="a2")], " ".join(ended.split())),
+            ([message("Background command is still running after 30s: lamp")], "Background command is still running after 30s: lamp"),
+        ):
+            self.antigravity(answer, *records)
+            self.assertEqual(self.tabula.asked[-1][1]["questions"][0], question)
 
     def test_antigravity_after_an_act(self):
         def ran(*commands, status="DONE"):

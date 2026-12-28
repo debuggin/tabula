@@ -3,7 +3,8 @@
 It shows what the agent does not have in view, and says nothing when there is nothing:
 - after a compaction: what was ruled since the compaction before, and the memories the agent had looked up most often,
   each as it holds today;
-- at a message, and before an act that changes something: the three rulings nearest to it that it has not read since.
+- at a message, and before an act that changes something: the three rulings nearest to it that it has not read since. The
+  mere notice that a background program or an agent has ended is no such message.
 
 What the agent has in view it takes from the transcript, so it keeps nothing itself. Where tabula is, it takes from the
 settings of the program the agent runs in, where it stands anyway. Whatever goes wrong, the agent works on: the hook says so
@@ -61,6 +62,13 @@ RAN = "You have just run this:"
 # In Antigravity: an answer of the model, and what the user or another agent wrote.
 ANSWER = b'"type":"PLANNER_RESPONSE"'
 WRITTEN = re.compile(r"<USER_REQUEST>\n(.*)\n</USER_REQUEST>|\[Message\] [^\n]*? content=(.*)\n</SYSTEM_MESSAGE>", re.S)
+
+# The notice that a background program or an agent has ended; Codex sends none. In Claude Code other notices look the same but
+# for the status, which stands before the summary.
+ENDED = {
+    "claude": re.compile(r"<task-notification>(?:(?!<summary>).)*<status>.*?</task-notification>", re.S),
+    "antigravity": re.compile(r'\[Message\] [^\n]*?sender=(\S+/task-\d+) [^\n]*? content=Task id "\1" (finished|was canceled) with result:'),
+}.get(PROGRAM)
 
 
 class Failed(Exception):
@@ -280,8 +288,10 @@ def rulings_on(event, text, view):
 
 
 def at_message(event):
-    view = since_compaction(transcript_of(event))
     text = event.get("prompt") or ""
+    if PROGRAM == "claude" and ENDED.search(text) and not ENDED.sub("", text).strip():
+        return ""
+    view = since_compaction(transcript_of(event))
     # A notice has its content in these two; the rest is paths and numbers.
     parts = re.findall(r"<(summary|result)>(.*?)</\1>", text, re.S) if "<task-notification>" in text else []
     text = " ".join(part for _, part in parts) or re.sub(r"<[^>\n]{1,80}>", " ", text)
@@ -479,7 +489,7 @@ def before_model(event):
     new = rows_of(view[last:])
     calls = new.pop(0).get("tool_calls") or [] if ANSWER in view[last:] and new else []
     written = (WRITTEN.search(str(row.get("content"))) for row in new)
-    if message := "\n".join(found[1] or found[2] for found in written if found):
+    if message := "\n".join(found[1] or found[2] for found in written if found and not ENDED.match(found[0])):
         texts.append(at_message({**event, "prompt": message}))
         view += json.dumps(texts[-1], ensure_ascii=False).encode("utf-8", "replace")
     # The answers stand below the calls, in their order; one that was refused was not run.
