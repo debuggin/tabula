@@ -89,15 +89,16 @@ The server and its token are written into each agent's own settings: `.claude.js
 the `hooks.json` in the same folders. Everything else in these files is left as it was, and if the script doesn't recognise
 the structure of a file, it leaves that file alone and says why.
 
-Before changing a file for the first time it saves a copy as `<file>.before-tabula`. `out` takes the entries out of the
-file and then deletes the copy, even if the file has been changed by others in the meantime. If other servers were
-installed with the same installer, their copies may contain Tabula's entries as well; the script updates or removes
-those too, so no old token stays behind in a copy.
+Before changing a settings file for the first time it saves a copy as `<file>.before-tabula`. `out` takes the entries out of
+the file and then deletes the copy, even if the file has been changed by others in the meantime. If other servers were
+installed with the same installer, their copies may contain Tabula's entries as well; the script updates or removes those
+too, so no old token stays behind in a copy.
 
 Run `put` again whenever the token changes, and restart sessions that are already running so that they pick up the change.
 If you have written the token into the `.mcp.json` of a project, change it there yourself; `put` doesn't. If this server
-replaces another MCP server, `sh install.sh put <name of that server>` also removes that server's entries; `out` does not
-bring them back.
+replaces another MCP server, `sh install.sh put <name of that server>` also removes that server's entries, including those
+in the `.mcp.json` files of projects that Claude Code knows about. The copies of those files are kept in `~/.claude`, with
+the project's path in their names. `out` does not bring the entries back.
 
 Each agent also gets hooks, defined in `hooks.json`. Codex runs a new or changed hook only after you have looked at it there
 with `/hooks` and trusted it.
@@ -106,7 +107,7 @@ In Claude Code, one hook tells the server before each call whether it comes from
 [Who is calling](../README.md#who-is-calling).
 
 Another, `hooks/tabula_hook.py`, shows an agent the memories that bear on what it is about to do. After a compaction it
-shows the first 100 characters of each, at any other time its whole text, or the first 3,000 characters of a longer one:
+shows the first 100 characters of each. At any other time it shows the whole text, cut off after 3,000 characters:
 
 | When | What the agent is shown |
 |---|---|
@@ -123,14 +124,15 @@ over your user settings.
 A search for a message usually takes about a tenth of a second, and one for long instructions to another agent up to about
 three seconds. The hook waits up to eight seconds. If the answer doesn't arrive in time, the agent sees one line with the
 cause and carries on; the cause is also written to `tabula_hook.log` in the settings folder. To test the hook, run
-`python hooks/test_tabula_hook.py`.
+`python hooks/test_tabula_hook.py`, or `python3` where there is no `python`.
 
 The last, `hooks/ruling_saved.py`, runs at the end of each turn. If the user wrote something during the turn that sounds
 like a decision to remember and nothing was saved, it wakes the agent once and quotes those words. To judge that, it asks a
-Claude model through `claude -p`. This means that what the user wrote in that turn is sent to Claude, in Claude Code a
-second time, and with each message up to 600 characters from the end of what the agent had said before it. The hook does
-nothing for agents that no person writes to. If the model gives no answer, the agent is told so once, and the cause is
-written to `ruling_saved.log` next to the installed hook. To test the hook, run `python hooks/test_ruling_saved.py`.
+Claude model through `claude -p`. This means that what the user wrote in that turn is sent to Claude, even if the agent is
+Codex or Antigravity. Up to 600 characters from the end of what the agent had said before each message go with it. The hook
+does nothing for agents that no person writes to. If the model gives no answer, the agent is told so once, and the cause is
+written to `ruling_saved.log` next to the installed hook. To test the hook, run `python hooks/test_ruling_saved.py`, or
+`python3` where there is no `python`.
 
 The three agents don't offer hooks the same possibilities:
 
@@ -156,8 +158,9 @@ Older backups are deleted only after the new one has been verified, and the ten 
 
 A backup only counts once it has been verified. It is restored into a temporary volume, where every table must be identical,
 and a server is started on that volume, which must report the right number of memories, find one by its own text, and still
-be able to read one that has been replaced or forgotten. The backup itself is `tabula-<UTC>.ndjson`, which contains every
-table row by row, with a checksum and a file of counts next to it. Keep the folder on a different disk from Docker's.
+be able to read one that has been replaced or forgotten, if there is any. The backup itself is `tabula-<UTC>.ndjson`, which
+contains every table row by row, with a checksum and a file of counts next to it. Only the word index is left out, because a
+restore builds it again. Keep the folder on a different disk from Docker's.
 
 The timer runs the backup every day at 13:15 or, if the host was down at that time, as soon as it is up again. It runs its
 own copy of the scripts, in `/usr/local/lib/tabula-backup`, so you can move or delete your clone afterwards. To install it,

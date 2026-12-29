@@ -168,11 +168,11 @@ by setting the `Project` header. For Claude Code, the header goes into the `.mcp
 
 Keep this file out of git, because it contains the token.
 
-If a memory is saved without a project, Tabula looks at the ten most similar memories that belong to one, and picks the
-project that appears most often among them. If that isn't the agent's own project, the reply starts by saying so and
+If a new memory is saved without a project, Tabula looks at the ten most similar memories that belong to one, and picks
+the project that appears most often among them. If that isn't the agent's own project, the reply starts by saying so and
 includes the call that moves the memory. Until the agent's own project has ten memories, Tabula doesn't guess and keeps
 the new memory there. If the agent has no project set either, and fewer than ten memories belong to any project, Tabula
-saves nothing and asks for one.
+saves nothing and asks for one. A memory that replaces another takes over its project, unless the call names another.
 
 ## Who is calling
 
