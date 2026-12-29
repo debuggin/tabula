@@ -7,7 +7,8 @@ searching for their meaning rather than their exact words. Tabula is a single [M
 server with seven tools and one SQLite file.
 
 The server runs its models on your own CPU and sends no text anywhere. The installer, however, adds a hook to your agents
-that sends what you write to a Claude model, as described under [Who is calling](#who-is-calling).
+that sends what you write, and the end of the agent's message before it, to a Claude model, as described under
+[Who is calling](#who-is-calling).
 
 If everything your agents need to know fits into the instructions file they read at startup, keep it there; you don't
 need Tabula.
@@ -187,8 +188,9 @@ there a hook refuses the change before it reaches the server.
 The installer adds two more hooks to all three. One shows the agent memories that matter right now and that it doesn't
 already have in its context: after its context has been compacted, when you send a message, and before it changes
 something (in Antigravity, right after). The other reminds the agent if you seem to have made a decision during a turn
-and nothing was saved. To judge that, it sends what you wrote in that turn to a Claude model on your own account. See
-[deploy/README.md](deploy/README.md#put-it-into-the-agents) for the details and for what differs between the three.
+and nothing was saved. To judge that, it sends what you wrote in that turn, and the end of what the agent had said before it,
+to a Claude model on your own account. See [deploy/README.md](deploy/README.md#put-it-into-the-agents) for the details and
+for what differs between the three.
 
 ## Settings
 

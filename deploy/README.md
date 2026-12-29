@@ -79,8 +79,8 @@ get the token for every tool.
 
 The server and its token are written into each agent's own settings: `.claude.json` and `settings.json` for Claude Code,
 `~/.codex/config.toml` for Codex and `~/.gemini/config/mcp_config.json` for Antigravity. The hooks of the last two go into
-the `hooks.json` in the same folders. Everything else in these files
-is left as it was, and if the script doesn't recognise the structure of a file, it leaves that file alone and says why.
+the `hooks.json` in the same folders. Everything else in these files is left as it was, and if the script doesn't recognise
+the structure of a file, it leaves that file alone and says why.
 
 Before changing a file for the first time it saves a copy as `<file>.before-tabula`. `out` takes the entries out of the
 file and then deletes the copy, even if the file has been changed by others in the meantime. If other servers were
@@ -98,28 +98,30 @@ In Claude Code, one hook tells the server before each call whether it comes from
 [Who is calling](../README.md#who-is-calling).
 
 Another, `hooks/tabula_hook.py`, shows an agent the memories that bear on what it is about to do. After a compaction it
-shows the beginning of each, otherwise the whole text:
+shows the first 100 characters of each, at any other time its first line:
 
 | When | What the agent is shown |
 |---|---|
 | After its context has been compacted | The memories it saved or changed since the previous compaction, and those it had looked up most often, each as it stands today |
-| When the user sends a message | The three memories closest to it that it has not read yet, closest first; nothing when the message is only the notice that a background program or an agent has ended |
-| Before it instructs another agent, asks the user a question, or changes something with `git`, `rm`, `docker` or `taskkill` | The three memories closest to it that it has not read yet, closest first |
+| When the user sends a message | The three memories closest to the message that the agent has not read yet, closest first; nothing if the message is only a notice that a background program or another agent has finished |
+| Before it instructs another agent, asks the user a question, or changes something with `git`, `rm`, `docker` or `taskkill` | The three memories closest to that text that the agent has not read yet, closest first |
 
-The hook searches with the whole text and with each of its sentences, and leaves out what the agent has already read since
-its last compaction, so that the next closest gets its place. When there is nothing to show, the hook stays silent. It stores nothing of its own: what the agent
-saved and looked up comes from the conversation's transcript, and the address and the token come from the agent's own
-settings. In Claude Code the project's `.mcp.json` takes precedence over your user settings. A look-up for a message usually takes about a tenth of a second, one for
-a long order to another agent up to about three seconds, and the hook waits up to eight seconds for it. If the answer doesn't arrive in time, the agent
-sees one line with the cause and carries on; the cause is also written to `tabula_hook.log` in the settings folder. To
-test the hook, run `python hooks/test_tabula_hook.py`.
+The hook searches for the whole text and for each of its sentences. It leaves out memories that the agent has already read
+since its last compaction and shows the next closest ones instead. When there is nothing to show, it stays silent. It stores
+nothing of its own: what the agent saved and looked up comes from the conversation's transcript, and the address and the token
+come from the agent's own settings. In Claude Code, the project's `.mcp.json` takes precedence over your user settings.
 
-The last, `hooks/ruling_saved.py`, runs at the end of each turn. If the user wrote something during the
-turn that sounds like a ruling and nothing was saved, it wakes the agent once and quotes those words. To decide, it asks a
-Claude model through `claude -p`, which means that what the user wrote in that turn is sent to Claude, in Claude Code a
-second time. It does nothing for agents that no person writes to. If the model gives no
-answer, the agent is told so once, and the cause is written to `ruling_saved.log` next to the installed hook. To test the
-hook, run `python hooks/test_ruling_saved.py`.
+A search for a message usually takes about a tenth of a second, and one for long instructions to another agent up to about
+three seconds. The hook waits up to eight seconds. If the answer doesn't arrive in time, the agent sees one line with the
+cause and carries on; the cause is also written to `tabula_hook.log` in the settings folder. To test the hook, run
+`python hooks/test_tabula_hook.py`.
+
+The last, `hooks/ruling_saved.py`, runs at the end of each turn. If the user wrote something during the turn that sounds
+like a decision to remember and nothing was saved, it wakes the agent once and quotes those words. To judge that, it asks a
+Claude model through `claude -p`. This means that what the user wrote in that turn is sent to Claude, in Claude Code a
+second time, and with each message up to 600 characters from the end of what the agent had said before it. The hook does
+nothing for agents that no person writes to. If the model gives no answer, the agent is told so once, and the cause is
+written to `ruling_saved.log` next to the installed hook. To test the hook, run `python hooks/test_ruling_saved.py`.
 
 The three agents don't offer hooks the same possibilities:
 
