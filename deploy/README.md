@@ -34,6 +34,9 @@ port is already taken, change it in two files of your clone: in `run_live.sh`, t
 one in the address. Leave the 8767 next to it in `run_live.sh` alone; that is the port inside the container. If you have
 written an `.mcp.json` of your own, change the port there too.
 
+`backup.sh` tests each backup in a container called `tabula-verify` with a volume called `tabula-verify-data`. It deletes both
+at the start and at the end of every run, so don't use these names for anything else.
+
 ## Build and start
 
 `build.sh` takes the full 40-character hash of a commit and fetches it from the remote, using this machine's Git
@@ -49,12 +52,16 @@ The [README](../README.md#start-it) shows how to create the two tokens and start
 server uses a little over 100 MB of memory per processor, or 2.4 GB on 21 of them. While memories are being saved it uses
 about 3 GB more, which it releases two minutes after the last one.
 
-To switch to another version, build its image, and then:
+To switch to another version, build its image, look up which volume the store is in, and then start the new image on that
+same volume:
 
 ```sh
+docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' tabula        # prints the volume
 docker stop tabula && docker rm tabula
-sh run_live.sh tabula:<tag>
+sh run_live.sh tabula:<tag> <volume>
 ```
+
+Without a volume, `run_live.sh` takes `tabula-data`. If you have ever restored a backup, that is the old store.
 
 The store stays in its volume. If the new version uses a newer database schema, it first copies the store to
 `tabula.tables-<version>.db` in the same volume and then migrates it in a single transaction, so either everything is
@@ -87,9 +94,10 @@ file and then deletes the copy, even if the file has been changed by others in t
 installed with the same installer, their copies may contain Tabula's entries as well; the script updates or removes
 those too, so no old token stays behind in a copy.
 
-Run `put` again whenever the token changes, and restart sessions that are already running so that they pick up the
-change. If this server replaces another MCP server, `sh install.sh put <name of that server>` also removes that server's
-entries; `out` does not bring them back.
+Run `put` again whenever the token changes, and restart sessions that are already running so that they pick up the change.
+If you have written the token into the `.mcp.json` of a project, change it there yourself; `put` doesn't. If this server
+replaces another MCP server, `sh install.sh put <name of that server>` also removes that server's entries; `out` does not
+bring them back.
 
 Each agent also gets hooks, defined in `hooks.json`. Codex runs a new or changed hook only after you have looked at it there
 with `/hooks` and trusted it.
@@ -104,12 +112,13 @@ shows the first 100 characters of each, at any other time its whole text, or the
 |---|---|
 | After its context has been compacted | The memories it saved or changed since the previous compaction, and those it had looked up most often, each as it stands today |
 | When the user sends a message | The three memories closest to the message that the agent has not read yet, closest first; nothing if the message is only a notice that a background program or another agent has finished |
-| Before it instructs another agent, asks the user a question, or changes something with `git`, `rm`, `docker` or `taskkill` | The three memories closest to that text that the agent has not read yet, closest first |
+| Before it instructs another agent, asks the user a question, or runs a command that is hard to undo: `git` commands such as `commit`, `merge`, `push` or `reset`, or commands that delete files, containers or images or end a process | The three memories closest to that text that the agent has not read yet, closest first |
 
-The hook searches for the whole text and for each of its sentences. It leaves out memories that the agent has already read
-since its last compaction and shows the next closest ones instead. When there is nothing to show, it stays silent. It stores
-nothing of its own: what the agent saved and looked up comes from the conversation's transcript, and the address and the token
-come from the agent's own settings. In Claude Code, the project's `.mcp.json` takes precedence over your user settings.
+The hook searches for the whole text and for up to 30 of its sentences, except very short ones. It leaves out memories that
+the agent has already read since its last compaction and shows the next closest ones instead. When there is nothing to show,
+it stays silent. It stores nothing of its own: what the agent saved and looked up comes from the conversation's transcript,
+and the address and the token come from the agent's own settings. In Claude Code, the project's `.mcp.json` takes precedence
+over your user settings.
 
 A search for a message usually takes about a tenth of a second, and one for long instructions to another agent up to about
 three seconds. The hook waits up to eight seconds. If the answer doesn't arrive in time, the agent sees one line with the
@@ -128,7 +137,7 @@ The three agents don't offer hooks the same possibilities:
 | | Claude Code | Codex | Antigravity |
 |---|---|---|---|
 | Memories after a compaction and at a message | yes | yes | yes; subagents get them at their first message too |
-| Memories before an act | yes | yes, but not before it instructs another agent, since Codex encrypts that text | right after it, since a hook there can't show anything before |
+| Memories before an act | yes | yes, but not before it instructs another agent, since Codex encrypts that text | only for commands, and right after them, since a hook there can't show anything before |
 | Reminder to save | in the background | the turn ends only after the check, usually a few seconds | as in Codex |
 | Changes refused to agents started by others | by the server | by the server | by the server, and by `tabula_hook.py` for `agy -p` |
 
@@ -141,9 +150,9 @@ Antigravity on Windows, not yet on Linux or macOS.
 TABULA_BACKUP_FOLDER=<existing folder> sh backup.sh
 ```
 
-The host needs `python3`, because `backup.sh` ends by calling `retention.sh`, which uses it. The script prints nothing to the
-terminal; everything goes to `backup.log` in the backup folder, where every run ends with an `OK` or `FAILED` line. A failed
-run deletes no older backups.
+The host needs `python3`, because `backup.sh` ends by calling `retention.sh`, which uses it. The script prints nothing to
+the terminal; everything goes to `backup.log` in the backup folder, where every run leaves a line with `OK` or `FAILED`.
+Older backups are deleted only after the new one has been verified, and the ten newest verified ones always stay.
 
 A backup only counts once it has been verified. It is restored into a temporary volume, where every table must be identical,
 and a server is started on that volume, which must report the right number of memories, find one by its own text, and still
@@ -158,7 +167,8 @@ create `/etc/tabula/backup.env`:
 TABULA_BACKUP_FOLDER=<the folder for the copies>
 ```
 
-Then run the following as root in this folder, where `<user>` is a user who is allowed to use Docker:
+Then run the following as root in this folder, where `<user>` is a user who is allowed to use Docker, can write to the
+backup folder and has a group of the same name, as is usual on Debian, Ubuntu and Fedora:
 
 ```sh
 install -D -m 644 -t /usr/local/lib/tabula-backup backup.sh retention.sh tabula_backup.py \
@@ -174,7 +184,8 @@ To update to a newer version, run the same commands again. To remove it, run the
 ```sh
 systemctl disable --now tabula-backup@<user>.timer
 rm /etc/systemd/system/tabula-backup@.service /etc/systemd/system/tabula-backup@.timer
-rm -r /usr/local/lib/tabula-backup /etc/tabula
+rm -r /usr/local/lib/tabula-backup
+rm /etc/tabula/backup.env && rmdir /etc/tabula
 systemctl daemon-reload
 ```
 
@@ -191,4 +202,6 @@ sh run_live.sh tabula:<tag> tabula-restored
 ```
 
 Use `volume` instead of `folder` to restore from the copy in the `tabula-backups` volume. A restore always goes into a new
-volume, so the old one stays as it was until you remove it.
+volume, so the old one stays as it was until you remove it. From then on, give `run_live.sh` the name of the new volume
+every time you start the server. Without it, the server starts on `tabula-data`, the old store, and saves new memories
+there.

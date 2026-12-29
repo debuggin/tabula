@@ -18,8 +18,8 @@ blunt end of the stylus and wrote a new one. Tabula works the same way, except t
 
 ## Start it
 
-You need Docker, Git and a shell, on Linux or in WSL. The image takes up 6 GB of disk space, most of it for a model that
-checks each memory before it is saved.
+You need Docker, Git, OpenSSL, curl and a shell, on Linux or in WSL. The image takes up 6 GB of disk space, most of it
+for a model that checks each memory before it is saved.
 
 ```sh
 git clone https://github.com/debuggin/tabula.git && cd tabula
@@ -134,7 +134,7 @@ does, I'll be right there, typing "we've been through this" again.
 | `change` | Changes a memory, which keeps its id, or merges several into one |
 | `forget` | Removes a memory from search results, and records the reason |
 | `link` | Links two memories that belong together |
-| `list` | Lists all memories, page by page |
+| `list` | Lists all memories, page by page; if a project is named or set, only its own and the global ones |
 
 The server itself tells every agent which arguments the tools take and what makes a good memory.
 
@@ -166,10 +166,13 @@ by setting the `Project` header. For Claude Code, the header goes into the `.mcp
     "headers": { "Authorization": "Bearer <token>", "Project": "harbour" } } } }
 ```
 
+Keep this file out of git, because it contains the token.
+
 If a memory is saved without a project, Tabula looks at the ten most similar memories that belong to one, and picks the
 project that appears most often among them. If that isn't the agent's own project, the reply starts by saying so and
 includes the call that moves the memory. Until the agent's own project has ten memories, Tabula doesn't guess and keeps
-the new memory there.
+the new memory there. If the agent has no project set either, and fewer than ten memories belong to any project, Tabula
+saves nothing and asks for one.
 
 ## Who is calling
 
@@ -186,11 +189,12 @@ Claude Code can still search and read, but every change is refused. Antigravity 
 there a hook refuses the change before it reaches the server.
 
 The installer adds two more hooks to all three. One shows the agent memories that matter right now and that it doesn't
-already have in its context: after its context has been compacted, when you send a message, and before it changes
-something (in Antigravity, right after). The other reminds the agent if you seem to have made a decision during a turn
-and nothing was saved. To judge that, it sends what you wrote in that turn, and the end of what the agent had said before it,
-to a Claude model on your own account. See [deploy/README.md](deploy/README.md#put-it-into-the-agents) for the details and
-for what differs between the three.
+already have in its context: after its context has been compacted, when you send a message, and before it instructs
+another agent, asks you a question or runs a command such as `git push` or `rm` (in Antigravity, only right after such a
+command). The other reminds the agent if you seem to have made a decision during a turn and nothing was saved. To judge
+that, it sends what you wrote in that turn, and the end of what the agent had said before it, to a Claude model on your
+own account. See [deploy/README.md](deploy/README.md#put-it-into-the-agents) for the details and for what differs
+between the three.
 
 ## Settings
 
