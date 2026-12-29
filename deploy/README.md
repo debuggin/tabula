@@ -148,21 +148,32 @@ and a server is started on that volume, which must report the right number of me
 be able to read one that has been replaced or forgotten. The backup itself is `tabula-<UTC>.ndjson`, which contains every
 table row by row, with a checksum and a file of counts next to it. Keep the folder on a different disk from Docker's.
 
-The timer runs the backup every day at 13:15 or, if the host was down at that time, as soon as it is up again. To install
-it, create `/etc/tabula/backup.env`:
+The timer runs the backup every day at 13:15 or, if the host was down at that time, as soon as it is up again. It runs its
+own copy of the scripts, in `/usr/local/lib/tabula-backup`, so you can move or delete your clone afterwards. To install it,
+create `/etc/tabula/backup.env`:
 
 ```sh
-TABULA_DEPLOY=<this folder>
 TABULA_BACKUP_FOLDER=<the folder for the copies>
 ```
 
-Then run the following as root, where `<user>` is a user who is allowed to use Docker:
+Then run the following as root in this folder, where `<user>` is a user who is allowed to use Docker:
 
 ```sh
-cp systemd/tabula-backup@.service systemd/tabula-backup@.timer /etc/systemd/system/
+install -D -m 644 -t /usr/local/lib/tabula-backup backup.sh retention.sh tabula_backup.py \
+  tabula_backup_verify_server.py tabula_retention.py
+install -m 644 -t /etc/systemd/system systemd/tabula-backup@.service systemd/tabula-backup@.timer
 systemctl daemon-reload
 systemctl enable --now tabula-backup@<user>.timer
 systemctl start tabula-backup@<user>.service          # one now
+```
+
+To update to a newer version, run the same commands again. To remove it, run the following as root; your backups stay:
+
+```sh
+systemctl disable --now tabula-backup@<user>.timer
+rm /etc/systemd/system/tabula-backup@.service /etc/systemd/system/tabula-backup@.timer
+rm -r /usr/local/lib/tabula-backup /etc/tabula
+systemctl daemon-reload
 ```
 
 If you set `TABULA_BACKUP_SECOND` in that file to a command of your own, the timer runs it after each backup, whether or
