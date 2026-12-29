@@ -37,11 +37,19 @@ SENTENCES, SHORTEST, ANSWERS = 30, 25, 40
 EXCERPT = 100
 # Claude Code puts a text of more than 10,000 characters into a file and shows only its beginning.
 MOST = 9000
+# So much of each ruling at a message or an act, so that all find room; hardly one is longer.
+SHARE = MOST // LINES
 # Of what was looked up most often at most so many; the room is mostly used up before.
 OFTEN = 60
 
 MEMORY = re.compile(r"\bt-[2-9b-df-hjkmnp-tv-z]{5}\b")
-FOUND = re.compile(r"^(t-\w{5}) (-?\d\.\d\d) \S+ \| (.*)$", re.M)
+# A memory in the answer of recall. Its text has as many lines as it has: it ends where the next memory, what is linked to this
+# one, the number of those left out or the next question begins, or the answer ends.
+FOUND = re.compile(
+    r"^(t-\w{5}) (-?\d\.\d\d) \S+ \| (.*?)"
+    r"(?=\n(?:t-\w{5} -?\d\.\d\d \S+ \| |  linked to it in \S+: t-|\d+ more left out|## \d+\. |</tabula-stored-data>))",
+    re.M | re.S,
+)
 # The commands of a shell that change something for good.
 CHANGES = re.compile(
     r"\bgit\b[^|;&\n]*\s(merge|rebase|cherry-pick|commit|push|revert|reset|clean|worktree (add|remove)|branch -[dD])\b"
@@ -258,9 +266,9 @@ def in_view(text, view):
     return json.dumps(text, ensure_ascii=False)[1:-1].encode("utf-8", "replace") in view
 
 
-def excerpt(text, length=EXCERPT):
+def excerpt(text):
     text = " ".join(text.split())
-    return text if len(text) <= length else text[:length].rstrip() + "..."
+    return text if len(text) <= EXCERPT else text[:EXCERPT].rstrip() + "..."
 
 
 # The moments
@@ -275,13 +283,17 @@ def near(tabula, text, view):
     sentences = [part for part in parts if len(part) >= SHORTEST][:SENTENCES]
     answer = tabula.call("recall", questions=list(dict.fromkeys([whole, *sentences])), limit=ANSWERS)
     likeness, texts = {}, {}
-    for memory, like, first in FOUND.findall(answer):
+    for memory, like, text in FOUND.findall(answer):
         likeness[memory] = max(float(like), likeness.get(memory, -1.0))
         # Its text stands at the first question that found it; the others only point there.
-        texts.setdefault(memory, first)
+        texts.setdefault(memory, text.strip())
     nearest = sorted(likeness, key=lambda memory: -likeness[memory])
-    unread = (memory for memory in nearest if not in_view(texts[memory], view))
-    return [f"{memory} | {excerpt(texts[memory], MOST // LINES)}" for memory in itertools.islice(unread, LINES)]
+    # Read is what stands there as it would be shown here, with all its lines.
+    unread = (memory for memory in nearest if not in_view(texts[memory][:SHARE], view))
+    return [
+        f"{memory} | {texts[memory][:SHARE]}{'...' if len(texts[memory]) > SHARE else ''}"
+        for memory in itertools.islice(unread, LINES)
+    ]
 
 
 def rulings_on(event, text, view):

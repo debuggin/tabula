@@ -98,7 +98,7 @@ In Claude Code, one hook tells the server before each call whether it comes from
 [Who is calling](../README.md#who-is-calling).
 
 Another, `hooks/tabula_hook.py`, shows an agent the memories that bear on what it is about to do. After a compaction it
-shows the first 100 characters of each, at any other time its first line:
+shows the first 100 characters of each, at any other time its whole text, or the first 3,000 characters of a longer one:
 
 | When | What the agent is shown |
 |---|---|

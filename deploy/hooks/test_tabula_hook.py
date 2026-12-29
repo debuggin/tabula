@@ -26,6 +26,10 @@ def fenced(*lines):
     )
 
 
+# A memory as many are: the first line only names what the others say.
+LIST = "The lamps are lit by these:\n- the \"old\" one: Ann;\n\n- the new one | 0.50: nobody.\n  Never two at once."
+
+
 class Fake:
     """A server: `answers` gives for a tool and its arguments the text, or a function that does something else with the line."""
 
@@ -98,7 +102,8 @@ class HookTest(unittest.TestCase):
     def of_tabula(self, tool, given):
         if tool == "recall":
             lines = [f"{memory} {likeness:.2f} alpha | {text}" for memory, likeness, text in self.found]
-            return fenced(f"## 1. {given['questions'][0]}", *(lines or ["nothing found"]))
+            others = [f"## {n}. {question}\nnothing found" for n, question in enumerate(given["questions"][1:], 2)]
+            return fenced(f"## 1. {given['questions'][0]}", *(lines or ["nothing found"]), *others)
         if given["id"] not in self.texts:
             return ValueError(f"There is no memory '{given['id']}'")
         text, by = self.texts[given["id"]]
@@ -163,6 +168,24 @@ class Ordinary(HookTest):
     def test_the_longest_memories_are_shown_whole(self):
         self.found = [(f"t-2222{c}", 0.9, c * 880) for c in "345"]
         self.assertEqual(self.message().splitlines()[1:], [f"t-2222{c} | {c * 880}" for c in "345"])
+
+    def test_a_memory_of_several_lines_is_shown_whole_once(self):
+        linked = "\n  linked to it in beta: t-22229 | The lamp is blue."
+        self.found = [("t-22223", 0.9, LIST), ("t-22224", 0.8, LIST + "!" + linked), ("t-22225", 0.7, LIST + "?\n3 more left out: ask it alone")]
+        whole = f"Rulings on this, in tabula:\nt-22223 | {LIST}\nt-22224 | {LIST}!\nt-22225 | {LIST}?"
+        two = "The lamp hangs over the old door. Who may take it down before winter?"
+        for prompt in ("who may light it?", two):
+            self.transcript.write_text(BOUNDARY, "utf-8")
+            self.assertEqual(self.message(prompt), whole)
+            self.assertEqual(self.message(prompt), "", "it was read")
+        self.transcript.write_text(BOUNDARY, "utf-8")
+        self.assertEqual(self.act("Bash", {"command": "rm lamp"}), whole)
+
+    def test_a_memory_of_which_only_the_beginning_was_seen_is_not_read(self):
+        self.found = [("t-22223", 0.9, LIST)]
+        with open(self.transcript, "a", encoding="utf-8") as file:
+            file.write(json.dumps({"content": f"t-22223 | {LIST.splitlines()[0]}"}) + "\n")
+        self.assertIn(LIST, self.message())
 
     def test_what_was_read_makes_room_for_the_next_until_a_compaction(self):
         self.found = [(f"t-2222{c}", 0.9, f"the lamp {c}") for c in "34567"]
@@ -380,7 +403,9 @@ class Harm(HookTest):
 
     def test_a_huge_answer(self):
         self.answers(fenced(*(f"t-2222{c} 0.90 alpha | {'z' * 5000}" for c in "3456789" * 60)))
-        self.assertLess(len(self.message()), 10000)
+        shown = self.message()
+        self.assertLess(len(shown), 10000)
+        self.assertEqual([line[-4:] for line in shown.splitlines()[1:]], ["z..."] * 3)
 
     def test_no_settings(self):
         (self.folder / ".claude.json").unlink()
@@ -501,6 +526,28 @@ class Elsewhere(HookTest):
         text = said["injectSteps"][0]["systemMessage"]["systemMessage"]
         self.write({"source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": f"by a hook:\n{text}\n</SYSTEM_MESSAGE>"})
         return text
+
+    def test_a_memory_of_several_lines(self):
+        user = {"type": "USER_INPUT", "content": "<USER_REQUEST>\nwho may light it?\n</USER_REQUEST>"}
+        commit = {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "git commit"}}]}
+        done = {"type": "GENERIC", "status": "DONE", "content": "x"}
+        for shown in (
+            lambda: self.codex("UserPromptSubmit", prompt="who may light it?"),
+            lambda: self.codex("PreToolUse", tool_name="Bash", tool_input={"command": "git commit"}),
+            lambda: self.antigravity(user),
+            lambda: self.antigravity(commit, done),
+        ):
+            self.found = [("t-22223", 0.9, LIST), ("t-22224", 0.8, LIST + "!")]
+            self.transcript.write_text("")
+            self.assertTrue(shown().endswith(f":\nt-22223 | {LIST}\nt-22224 | {LIST}!"))
+            self.assertEqual(shown(), "", "it was read")
+        # After a compaction the beginning is shown, and that is not the whole.
+        self.texts = {"t-22223": (LIST, None)}
+        read = {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_tabula_read"}]}
+        self.write(read, {**done, "content": f"t-22223 alpha\n{LIST}"})
+        shown = self.antigravity({"type": "CHECKPOINT"}, {"type": "PLANNER_RESPONSE"})
+        self.assertTrue(shown.endswith("\nt-22223 | The lamps are lit by these:"), shown)
+        self.assertIn(LIST, self.antigravity(user))
 
     def test_codex_at_a_message_an_act_and_a_compaction(self):
         self.found = [(f"t-2222{c}", 0.9, f"the lamp {c}") for c in "3456"]
