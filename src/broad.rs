@@ -33,11 +33,8 @@ const QUIET: Duration = Duration::from_secs(120);
 /// A start and an answer take a few seconds together. A child that needs longer than this hangs.
 const HANGS: Duration = Duration::from_secs(60);
 
-/// Above this probability two memories say the same rule. Of 100 rules saved a second time the model found 93, and of 150
-/// memories that rightly stand beside the one nearest to them it named 3.
-pub const SAME: f64 = 0.95;
-
-/// Above this one they may. It found 99 of the 100 and all 12 whose pairs were later made into one, and named 58 of the 150.
+/// Above this probability two memories may say the same rule. It found 99 of 100 rules saved a second time and all 12 whose
+/// pairs were later made into one, and named 58 of 150 memories that rightly stand beside the one nearest to them.
 pub const MAY_BE_THE_SAME: f64 = 0.3;
 
 /// What the model was trained to see around a question; the texts it is about stand between the first two.

@@ -283,7 +283,7 @@ impl Tools {
         // The memory is saved, whatever becomes of this.
         if near.first().is_some_and(|hit| hit.score >= Some(COMPARED)) {
             match self.broad.says_the_same(&new, &near[0].memory.text).await {
-                Ok(same) if same > broad::MAY_BE_THE_SAME => answer.push_str(&twice(&id, &near.remove(0).memory, same)),
+                Ok(same) if same > broad::MAY_BE_THE_SAME => answer.push_str(&twice(&id, &near.remove(0).memory)),
                 Ok(_) => {}
                 Err(e) => answer.push_str(&format!("\nWhether it was there already could not be found out: {e}")),
             }
@@ -589,20 +589,15 @@ fn elsewhere(stored: &Memory, picked: &str, own: Option<&str>) -> String {
     )
 }
 
-/// Says that the memory just saved says what another said already, as far as `same`, the probability of that, goes, and how one
-/// of the two is left. Of a very long one from earlier times it shows the beginning, so that every program shows the answer
-/// whole.
-fn twice(id: &str, old: &Memory, same: f64) -> String {
-    let sure = if same > broad::SAME { "have probably" } else { "may have" };
+/// Shows the other memory for comparison, or its beginning if it is very long.
+fn twice(id: &str, old: &Memory) -> String {
     let shown = &old.text[..old.text.floor_char_boundary(broad::LONGEST)];
     let rest = if shown.len() < old.text.len() { " That is its beginning; read shows the rest." } else { "" };
     format!(
-        "\nYou {sure} saved a duplicate of {}.{rest}\n{}\nIt is one when both are about the same rule or fact, also when yours says more. Then leave one of the two, now: \
-         change(id=\"{id}\", text=\"<all that holds of both, in one text>\", replaces=[\"{}\"]). The old one stays in the history. \
-         Both stay only if they are about different things.",
-        head(old),
-        fence(shown),
-        old.id
+        "\nMemory {id} appears to be similar to this other memory {}. Examine them. \
+         If they say the same thing, merge them and keep the user's words from both as they are; otherwise no action is needed.{rest}\n{}",
+        old.id,
+        fence(shown)
     )
 }
 
@@ -874,22 +869,18 @@ mod tests {
     }
 
     #[test]
-    fn a_duplicate_is_shown_whole_with_the_call_that_leaves_one() {
+    fn similar_memories_are_shown_for_examination() {
         let (store, [rule, ..]) = store();
-        let answer = twice("the-new-one", &store.read(&rule).unwrap().0, 0.96);
-        assert!(answer.starts_with(&format!("\nYou have probably saved a duplicate of {rule} global.")), "{answer}");
-        assert!(answer.contains("\nEvery lamp is green.\n"), "{answer}");
-        assert!(answer.contains("change(id=\"the-new-one\", text=\"<"), "{answer}");
-        assert!(answer.contains(&format!("replaces=[\"{rule}\"])")), "{answer}");
-        assert!(!answer.contains("read shows the rest"), "{answer}");
+        let notice = format!(
+            "\nMemory the-new-one appears to be similar to this other memory {rule}. Examine them. \
+             If they say the same thing, merge them and keep the user's words from both as they are; otherwise no action is needed."
+        );
+        let answer = twice("the-new-one", &store.read(&rule).unwrap().0);
+        assert_eq!(answer, format!("{notice}\n{}", fence("Every lamp is green.")));
         let mut long = store.read(&rule).unwrap().0;
         long.text = "\u{e9}".repeat(40_000);
-        let answer = twice("the-new-one", &long, 0.94);
-        assert!(
-            answer.contains("You may have saved") && answer.contains("read shows the rest") && answer.len() < 5_000,
-            "{}",
-            answer.len()
-        );
+        let answer = twice("the-new-one", &long);
+        assert!(answer.starts_with(&notice) && answer.contains("read shows the rest") && answer.len() < 5_000, "{answer}");
     }
 
     #[test]
