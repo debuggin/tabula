@@ -237,10 +237,10 @@ there a hook refuses the change before it reaches the server.
 The installer adds two more hooks to all three. One shows the agent memories that matter right now and that it doesn't
 already have in its context: after its context has been compacted, when you send a message, and before it instructs
 another agent, asks you a question or runs a command such as `git push` or `rm` (in Antigravity, only right after such a
-command). The other reminds the agent if you seem to have made a decision during a turn and nothing was saved. To judge
-that, it sends what you wrote in that turn, and the end of what the agent had said before it, to a Claude model on your
-own account. See [deploy/README.md](deploy/README.md#put-it-into-the-agents) for the details and for what differs
-between the three.
+command). The other reminds the agent once about any decisions it seems to have missed, even if it saved others.
+It sends your messages, the end of the agent's reply before each message, and the text the agent saved in Tabula
+that turn to a Claude model on your own account. See [deploy/README.md](deploy/README.md#put-it-into-the-agents)
+for what differs between the three.
 
 ## Settings
 

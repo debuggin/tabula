@@ -137,12 +137,14 @@ three seconds. The hook waits up to eight seconds. If the answer doesn't arrive 
 cause and carries on; the cause is also written to `tabula_hook.log` in the settings folder. To test the hook, run
 `python hooks/test_tabula_hook.py`, or `python3` where there is no `python`.
 
-The last, `hooks/ruling_saved.py`, runs at the end of each turn. If the user wrote something during the turn that sounds
-like a decision to remember and nothing was saved, it wakes the agent once and quotes those words. To judge that, it asks a
-Claude model through `claude -p`. This means that what the user wrote in that turn is sent to Claude, even if the agent is
-Codex or Antigravity. Up to 600 characters from the end of what the agent had said before each message go with it. The hook
-does nothing for agents that no person writes to. If the model gives no answer, the agent is told so once, and the cause is
-written to `ruling_saved.log` next to the installed hook. To test the hook, run `python hooks/test_ruling_saved.py`, or
+The last, `hooks/ruling_saved.py`, asks a Claude model through `claude -p` at the end of each turn in which the user wrote.
+It sends Claude the user's messages, up to 600 characters from the end of what the agent had said before each, and the
+text saved in that turn by successful calls to `remember` or `change`. For a change to a passage, only the new passage
+goes with it. This applies even if the agent is Codex or Antigravity.
+
+If any lasting decisions seem to be missing from those saves, the hook wakes the agent once and quotes them together.
+It does nothing for agents that no person writes to. If the check fails, the hook writes the cause to `ruling_saved.log`
+next to the installed hook and leaves the agent alone. To test the hook, run `python hooks/test_ruling_saved.py`, or
 `python3` where there is no `python`.
 
 The three agents don't offer hooks the same possibilities:
@@ -154,9 +156,8 @@ The three agents don't offer hooks the same possibilities:
 | Reminder to save | in the background | the turn ends only after the check, usually a few seconds | as in Codex |
 | Changes refused to agents started by others | by the server | by the server | by the server, and by `tabula_hook.py` for `agy -p` |
 
-For Codex and Antigravity the reminder needs Claude Code on the same machine, logged in. Without it, the agent is told after
-every turn in which nothing was saved that nobody could check, and has to look for a decision itself. The hooks were tried
-with Codex and Antigravity on Windows, not yet on Linux or macOS.
+For Codex and Antigravity the reminder needs Claude Code on the same machine, logged in. Without it, the agent gets
+no reminder. The hooks were tried with Codex and Antigravity on Windows, not yet on Linux or macOS.
 
 ## Back up
 

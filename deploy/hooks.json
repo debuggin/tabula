@@ -1,5 +1,5 @@
 {
-  "Without Claude Code": "The reminder to save decisions asks Claude Code whether there was one, so without Claude Code it can't tell and leaves that to the agent after every turn in which nothing was saved",
+  "Without Claude Code": "The reminder to save decisions asks Claude Code which ones are missing, so without Claude Code the agent gets no reminder",
   "Claude Code": {
     "PreToolUse": [
       {

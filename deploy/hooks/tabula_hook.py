@@ -369,18 +369,21 @@ def tool_of(call):
 
 
 def answered(rows):
-    """Each call to tabula that was answered, in the transcript of Codex or Antigravity: the tool, and its answer."""
+    """The tool, arguments and answer of each successful Tabula call in Codex or Antigravity."""
     for at, row in enumerate(rows):
         item = (row.get("payload") or {}).get("item") or {}
         if item.get("type") == "McpToolCall" and item.get("server") == "tabula":
             result = item.get("result") or {}
             if item.get("status") == "completed" and not result.get("isError"):
-                yield item["tool"], text_of(result.get("content"))
+                yield item["tool"], item.get("arguments") or {}, text_of(result.get("content"))
         # The answers stand below the calls, in their order.
         for number, call in enumerate(row.get("tool_calls") or [], at + 1):
             tool = tool_of(call)
             if tool and number < len(rows) and rows[number].get("status") == "DONE":
-                yield tool, str(rows[number].get("content"))
+                given = call.get("args") or {}
+                if call["name"] == "call_mcp_tool":
+                    given = given.get("Arguments") or {}
+                yield tool, given, str(rows[number].get("content"))
 
 
 def rows_of(stretch):
@@ -408,7 +411,7 @@ def dealt_with(stretch):
                 found[memory] = found.get(memory, 0) + 1
 
     if PROGRAM != "claude":
-        for tool, text in answered(rows_of(stretch)):
+        for tool, _, text in answered(rows_of(stretch)):
             count(tool, MEMORY.findall(text))
         stretch = b""
     for line in stretch.split(b"\n"):
