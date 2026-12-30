@@ -4,6 +4,8 @@
 [![Linux x64 tests on main](https://github.com/debuggin/tabula/actions/workflows/linux-x64.yml/badge.svg?branch=main)](https://github.com/debuggin/tabula/actions/workflows/linux-x64.yml)
 [![Linux arm64 tests on main](https://github.com/debuggin/tabula/actions/workflows/linux-arm64.yml/badge.svg?branch=main)](https://github.com/debuggin/tabula/actions/workflows/linux-arm64.yml)
 [![macOS Intel tests on main](https://github.com/debuggin/tabula/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/debuggin/tabula/actions/workflows/macos.yml)
+[![Release and its tests](https://github.com/debuggin/tabula/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/debuggin/tabula/actions/workflows/release.yml)
+[![Latest version](https://img.shields.io/github/v/release/debuggin/tabula)](https://github.com/debuggin/tabula/releases/latest)
 [![Apache 2.0 licence](https://img.shields.io/github/license/debuggin/tabula)](LICENSE)
 
 Tabula is a long-term memory for AI agents. Agents forget constantly: when a new session starts, when a long
@@ -24,33 +26,58 @@ blunt end of the stylus and wrote a new one. Tabula works the same way, except t
 
 ## Start it
 
-You need Docker, Git, OpenSSL, curl and a shell, on Linux or in WSL. The image takes up 6 GB of disk space, most of it
-for a model that checks each memory before it is saved.
+Build the server on x64 Linux or in WSL on Windows x64. You need Docker, Git, OpenSSL, curl and a shell.
+The image takes up 6 GB of disk space, most of it for a model that checks each memory before it is saved.
+The agent installer runs on Linux, macOS and Windows.
 
 On a Mac with Apple silicon, build the server from source with `cargo build --release --locked`. The top of
 [src/main.rs](src/main.rs) lists the models, libraries and settings it needs. We don't test it there.
 
+### Build from a release
+
+Download `tabula-<version>.zip` from the [latest release](https://github.com/debuggin/tabula/releases/latest).
+You can check its SHA-256 hash against `SHA256SUMS` on the same page. Extract the zip and run these commands
+in the extracted folder. The script fetches the exact commit of the release from GitHub.
+
+```sh
+COMMIT=$(cat COMMIT)
+sh deploy/build.sh "$COMMIT"
+```
+
+### Build from a clone
+
+To try the latest code on `main`, build from a clone instead.
+
 ```sh
 git clone https://github.com/debuggin/tabula.git && cd tabula
+COMMIT=$(git rev-parse origin/main)
+TABULA_REMOTE=$PWD sh deploy/build.sh "$COMMIT"
+```
 
+`build.sh` always fetches a commit from a Git repository. Here `TABULA_REMOTE` tells it to use your clone.
+Changes to files in your working tree have no effect until you commit them and build from that commit.
+
+### Start the server and connect your agents
+
+After either build, continue in the same shell.
+
+```sh
 export TABULA_CREDENTIALS=~/tabula-credentials          # outside any repository
 mkdir "$TABULA_CREDENTIALS"
 openssl rand -hex 32 > "$TABULA_CREDENTIALS/live-token-rw.txt"    # read-write
 openssl rand -hex 32 > "$TABULA_CREDENTIALS/live-token-ro.txt"    # read-only
 
-COMMIT=$(git rev-parse origin/main)
-TABULA_REMOTE=$PWD sh deploy/build.sh "$COMMIT"          # fetch the commit from this clone, not from GitHub
 sh deploy/run_live.sh "tabula:$(echo "$COMMIT" | cut -c1-12)"
 ```
 
-If Docker runs in WSL but your agents run on Windows, put the clone and the credentials folder somewhere both can reach,
+If Docker runs in WSL but your agents run on Windows, put Tabula's files and the credentials folder where both can reach,
 such as `/mnt/c/Users/<you>`, which is `/c/Users/<you>` in Git Bash. Don't use `~` in that case, because WSL and Git
 Bash each have their own home folder.
 
 `run_live.sh` waits for Docker to report `healthy`. Once the store and search model are ready,
-`curl http://127.0.0.1:8769/health` prints `ok`. You can then connect Tabula to Claude Code, Codex and Antigravity
-by running the installer from the clone, on the system where your agents run (on Windows, in Git Bash).
-The installer needs Python 3.11 or newer.
+`curl http://127.0.0.1:8769/health` prints `ok`. You can then connect Tabula to Claude Code, Codex
+and Antigravity. Run the installer from the extracted folder or clone on the system where your agents run (in Git Bash
+on Windows). The installer needs Python 3.11 or newer.
 
 ```sh
 export TABULA_CREDENTIALS=<the same folder>
