@@ -1,8 +1,9 @@
 # Tabula
 
-[![Linux tests on main](https://github.com/debuggin/tabula/actions/workflows/linux.yml/badge.svg?branch=main)](https://github.com/debuggin/tabula/actions/workflows/linux.yml)
-[![Windows tests on main](https://github.com/debuggin/tabula/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/debuggin/tabula/actions/workflows/windows.yml)
-[![macOS tests on main](https://github.com/debuggin/tabula/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/debuggin/tabula/actions/workflows/macos.yml)
+[![Windows x64 tests on main](https://github.com/debuggin/tabula/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/debuggin/tabula/actions/workflows/windows.yml)
+[![Linux x64 tests on main](https://github.com/debuggin/tabula/actions/workflows/linux-x64.yml/badge.svg?branch=main)](https://github.com/debuggin/tabula/actions/workflows/linux-x64.yml)
+[![Linux arm64 tests on main](https://github.com/debuggin/tabula/actions/workflows/linux-arm64.yml/badge.svg?branch=main)](https://github.com/debuggin/tabula/actions/workflows/linux-arm64.yml)
+[![macOS Intel tests on main](https://github.com/debuggin/tabula/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/debuggin/tabula/actions/workflows/macos.yml)
 [![Apache 2.0 licence](https://img.shields.io/github/license/debuggin/tabula)](LICENSE)
 
 Tabula is a long-term memory for AI agents. Agents forget constantly: when a new session starts, when a long
@@ -25,6 +26,9 @@ blunt end of the stylus and wrote a new one. Tabula works the same way, except t
 
 You need Docker, Git, OpenSSL, curl and a shell, on Linux or in WSL. The image takes up 6 GB of disk space, most of it
 for a model that checks each memory before it is saved.
+
+On a Mac with Apple silicon, build the server from source with `cargo build --release --locked`. The top of
+[src/main.rs](src/main.rs) lists the models, libraries and settings it needs. We don't test it there.
 
 ```sh
 git clone https://github.com/debuggin/tabula.git && cd tabula
