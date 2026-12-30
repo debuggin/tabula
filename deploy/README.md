@@ -143,9 +143,10 @@ text saved in that turn by successful calls to `remember` or `change`. For a cha
 goes with it. This applies even if the agent is Codex or Antigravity.
 
 If any lasting decisions seem to be missing from those saves, the hook wakes the agent once and quotes them together.
-It does nothing for agents that no person writes to. If the check fails, the hook writes the cause to `ruling_saved.log`
-next to the installed hook and leaves the agent alone. To test the hook, run `python hooks/test_ruling_saved.py`, or
-`python3` where there is no `python`.
+It does nothing for agents that no person writes to. If the check fails, the hook tells the agent once what went wrong
+and quotes up to 300 characters of the user's words so the agent can check for missing decisions itself. It also writes
+the cause to `ruling_saved.log` next to the installed hook. To test the hook, run `python hooks/test_ruling_saved.py`,
+or `python3` where there is no `python`.
 
 The three agents don't offer hooks the same possibilities:
 
@@ -157,7 +158,8 @@ The three agents don't offer hooks the same possibilities:
 | Changes refused to agents started by others | by the server | by the server | by the server, and by `tabula_hook.py` for `agy -p` |
 
 For Codex and Antigravity the reminder needs Claude Code on the same machine, logged in. Without it, the agent gets
-no reminder. The hooks were tried with Codex and Antigravity on Windows, not yet on Linux or macOS.
+the failure notice after each turn in which the user wrote, even if the agent saved something. The hooks were tried
+with Codex and Antigravity on Windows, not yet on Linux or macOS.
 
 ## Back up
 

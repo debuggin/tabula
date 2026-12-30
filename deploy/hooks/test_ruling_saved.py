@@ -146,13 +146,15 @@ def typed(text):
 BEFORE = [codex("Shall all files go in kiwi?", "AgentMessage"), {"type": "event_msg", "payload": {"type": "task_complete"}}]
 ANSWERED = [typed("hello"), step("PLANNER_RESPONSE", "Shall all files go in kiwi?")]
 SEEN = SAY % f"{RULE!r} if 'Shall all files go in kiwi?' in asked and 'hello' not in asked else 'none'"
-# name: (program, records, more of the event, stand-in for claude, whether the agent goes on)
+# name: (program, records, more of the event, stand-in for claude, whether the agent goes on or gets a logged failure)
 ELSEWHERE = {
     "codex, not saved": ("codex", [meta(), codex("hello"), *BEFORE, codex(RULE), codex("ok", "AgentMessage")], {}, SEEN, True),
     "codex, no ruling": ("codex", [meta(), *BEFORE, codex("how far are we?")], {}, NO, False),
     "codex, saved": ("codex", [meta(), *BEFORE, codex(RULE), saves(text=RULE)], {}, compare([RULE]), False),
     "codex, partially saved": ("codex", [meta(), *BEFORE, codex(OTHER), saves(tool="change", old=RULE, new=MEMORY), codex(RULE)],
                                {}, compare([MEMORY], RULE), True),
+    "codex, check failed": ("codex", [meta(), *BEFORE, codex(OTHER), saves(text=MEMORY), codex(RULE)],
+                            {}, "raise SystemExit('model unavailable')", LOGGED),
     "codex, refused to save": ("codex", [meta(), *BEFORE, codex(RULE), saves("failed", text=RULE)], {}, compare([], RULE), True),
     "codex, saved in the turn before": ("codex", [meta(), saves(text=RULE), *BEFORE, codex(RULE)], {}, compare([], RULE), True),
     "codex, has spoken already": ("codex", [meta(), codex(RULE)], {"stop_hook_active": True}, NEVER, False),
@@ -162,6 +164,8 @@ ELSEWHERE = {
     "agy, no ruling": ("antigravity", [*ANSWERED, typed("how far are we?"), step("PLANNER_RESPONSE", "far")], {}, NO, False),
     "agy, saved": ("antigravity", [*ANSWERED, typed(RULE), step("PLANNER_RESPONSE", tool_calls=[{"name": "mcp_tabula_remember", "args": {"text": RULE}}]),
                                    step("GENERIC", "saved"), step("PLANNER_RESPONSE", "ok")], {}, compare([RULE]), False),
+    "agy, check failed": ("antigravity", [*ANSWERED, typed(OTHER), typed(RULE), step("PLANNER_RESPONSE", "ok")],
+                          {}, "raise SystemExit('model unavailable')", LOGGED),
     "agy, partially saved": ("antigravity", [*ANSWERED, typed(OTHER), typed(RULE), step("PLANNER_RESPONSE", tool_calls=[
         {"name": "mcp_tabula_remember", "args": {"text": RULE}},
         {"name": "call_mcp_tool", "args": {"ServerName": "tabula", "ToolName": "change", "Arguments": {"old": RULE, "new": MEMORY}}},
@@ -217,6 +221,14 @@ def play(name):
 class RulingSaved(unittest.TestCase):
     maxDiff = None
 
+    def check_failure(self, line, log, cause):
+        self.assertIn("Could not check for unsaved rulings", line)
+        self.assertIn(cause, line)
+        self.assertIn(RULE, line)
+        self.assertNotIn("\n", line)
+        self.assertIn(cause, log)
+        self.assertEqual(log.count("\n"), 1)
+
     def test_cases(self):
         with ThreadPoolExecutor(16) as pool:
             for name, (code, out, err, log) in zip(CASES, pool.map(play, CASES)):
@@ -231,25 +243,30 @@ class RulingSaved(unittest.TestCase):
                     elif wanted == SILENT:
                         self.assertEqual((code, out, err, log), (0, "", "", ""))
                     else:
-                        self.assertEqual((code, out, err), (0, "", ""))
-                        self.assertIn(words, log)
-                        self.assertEqual(log.count("\n"), 1)
+                        self.assertEqual((code, out), (2, ""))
+                        self.check_failure(err, log, words)
 
     def test_codex_and_antigravity(self):
         with ThreadPoolExecutor(16) as pool:
             for name, (code, out, err, log) in zip(ELSEWHERE, pool.map(play_elsewhere, ELSEWHERE)):
                 program, *_, goes_on = ELSEWHERE[name]
                 with self.subTest(name):
-                    self.assertFalse(log)
                     if not goes_on:
-                        self.assertEqual((code, out, err), (0, "", ""))
-                    elif program == "codex":
+                        self.assertEqual((code, out, err, log), (0, "", "", ""))
+                        continue
+                    if program == "codex":
                         self.assertEqual((code, out), (2, ""))
-                        self.assertIn(RULE, err)
+                        line = err
                     else:
                         self.assertEqual((code, err), (0, ""))
                         self.assertEqual(json.loads(out)["decision"], "continue")
-                        self.assertIn(RULE, json.loads(out)["reason"])
+                        line = json.loads(out)["reason"]
+                    if goes_on == LOGGED:
+                        self.check_failure(line, log, "model unavailable")
+                        self.assertIn(OTHER, line)
+                    else:
+                        self.assertFalse(log)
+                        self.assertIn(RULE, line)
 
     def direct(self, given, wanted, **more):
         folder = tempfile.mkdtemp()
@@ -270,9 +287,8 @@ class RulingSaved(unittest.TestCase):
 
     def test_no_claude(self):
         env = {name: value for name, value in os.environ.items() if name.upper() != "PATH"} | {"PATH": ""}
-        line, log = self.direct(b'{"session_id":"s","transcript_path":PATH,"prompt_id":"now"}', 0, env=env)
-        self.assertEqual(line, "")
-        self.assertIn("claude did not start", log)
+        line, log = self.direct(b'{"session_id":"s","transcript_path":PATH,"prompt_id":"now"}', 2, env=env)
+        self.check_failure(line, log, "claude did not start")
 
     def test_no_transcript(self):
         self.assertEqual(self.direct(b'{"session_id":"s","transcript_path":"nowhere.jsonl","prompt_id":"now"}', 0), ("", ""))
@@ -298,7 +314,7 @@ class RulingSaved(unittest.TestCase):
                 done = subprocess.run([sys.executable, os.path.join(deploy, "agents.py"), "show", deploy, "tabula", "http://127.0.0.1:1/mcp", token, "list", "{}"],
                                       capture_output=True, env=env, cwd=home, encoding="utf-8")
                 self.assertEqual(done.returncode, 0, done.stderr)
-                self.assertEqual("asks Claude Code which ones are missing" in done.stdout, said, done.stdout)
+                self.assertEqual("the agent is told the check failed" in done.stdout, said, done.stdout)
 
 
 if __name__ == "__main__":

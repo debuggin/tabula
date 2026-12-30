@@ -2,7 +2,7 @@
 the last argument, have no such way and wait for it.
 
 It compares what the user wrote with what the agent saved in the turn. If any rulings are missing,
-it ends with 2 and Claude Code wakes the agent once with all of them. Otherwise it is silent.
+Claude Code wakes the agent once with all of them. If the check fails, the agent gets the cause and the user's words.
 Agents that no person writes to have no such words, so it does nothing for them.
 """
 import json
@@ -187,8 +187,13 @@ def rulings(messages, saved):
     return found
 
 
+def short(text):
+    text = " ".join(text.split())
+    return text if len(text) <= 300 else text[:300] + " ..."
+
+
 def main():
-    session = "?"
+    messages, session = [], "?"
     try:
         said = json.loads(sys.stdin.buffer.read())
         session = said.get("session_id") or said.get("conversationId")
@@ -204,14 +209,17 @@ def main():
             return 0
         quotes = " / ".join(f'"{quote}"' for quote in found)
         line = f'The user may have ruled more than was saved. {quotes}. Save each lasting ruling in tabula. For anything that only holds now or for this session, say so in one line and leave it out.'
-    except Exception as error:  # whatever goes wrong here, the agent works on as if there were no hook
+    except Exception as error:
         cause = " ".join((str(error) if isinstance(error, NoAnswer) else f"{type(error).__name__}: {error}").split())
         try:
             with open(os.path.splitext(os.path.abspath(__file__))[0] + ".log", "a", encoding="utf-8", errors="replace") as log:
                 log.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {session} {cause}\n")
         except OSError:
             pass
-        return 0
+        if not messages:
+            return 0
+        theirs = short(" / ".join(text for _, text in messages))
+        line = f'Could not check for unsaved rulings ({cause[:200]}). The user wrote "{theirs}". Save any lasting rulings still missing from tabula.'
     if PROGRAM == "antigravity":
         print(json.dumps({"decision": "continue", "reason": line}))
         return 0
