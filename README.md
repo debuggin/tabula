@@ -149,6 +149,12 @@ many as will fit and says how many were left out.
 If the model that checks new memories can't run, nothing is saved and the reply says why. Searches don't use that model,
 so they keep working.
 
+The check is also what makes saving slow. The model runs on your own processor and reads every new memory before it is
+stored, which takes seconds, not milliseconds. If you want to bring in a large collection, load it into a store you can
+throw away first, and see there which memories are refused and which look like duplicates. Before you start using
+Tabula, that is easily done: give `run_live.sh` the name of another volume, such as `tabula-trial`, as its second
+argument, and remove the container and that volume afterwards.
+
 ## Projects
 
 A memory belongs to one project, or to all of them if it was saved with `global: true`. `recall` searches every project

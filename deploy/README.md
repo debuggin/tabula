@@ -24,6 +24,10 @@ The other files are used by these scripts, except for `systemd/`, which holds th
 `run_live.sh` and `install.sh` need the same credentials folder. On Windows, note that `~` is one folder in WSL and another
 in Git Bash, and that `/mnt/c/Users/<you>` in WSL is `/c/Users/<you>` in Git Bash.
 
+`run_live.sh` hands the tokens to the container as environment variables, so anybody who may use Docker on this machine can
+read them with `docker inspect`. A file in the container would be no safer from them, because they can read that as well.
+Let only people use Docker here who may also see and change the store.
+
 | Volume | What it holds |
 |---|---|
 | `tabula-data`, or the one given to `run_live.sh` | The store, `tabula.db` |
@@ -46,6 +50,10 @@ first. An existing tag is never rebuilt, so a tag always refers to the same imag
 The image contains the server, the model that finds memories, and the model that checks new ones, along with the program that
 runs the latter. Each download is verified against a checksum. The second model is published with components for images and
 video, which that program refuses to load, so the build strips them out.
+
+The image holds only what the server needs to run, so there is no Python and no SQLite shell in it. To look into the store
+yourself, [back it up](#back-up) and read the backup, which is a text file with one row of a table per line. That way you
+never touch the file the server is working with.
 
 The [README](../README.md#start-it) shows how to create the two tokens and start the server for the first time.
 `docker logs tabula` then says `tabula <version> on 0.0.0.0:8767`, which is the address inside the container. When idle, the
@@ -143,8 +151,9 @@ The three agents don't offer hooks the same possibilities:
 | Reminder to save | in the background | the turn ends only after the check, usually a few seconds | as in Codex |
 | Changes refused to agents started by others | by the server | by the server | by the server, and by `tabula_hook.py` for `agy -p` |
 
-For Codex and Antigravity the reminder needs Claude Code on the same machine, logged in. The hooks were tried with Codex and
-Antigravity on Windows, not yet on Linux or macOS.
+For Codex and Antigravity the reminder needs Claude Code on the same machine, logged in. Without it, the agent is told after
+every turn in which nothing was saved that nobody could check, and has to look for a decision itself. The hooks were tried
+with Codex and Antigravity on Windows, not yet on Linux or macOS.
 
 ## Back up
 
@@ -161,6 +170,15 @@ and a server is started on that volume, which must report the right number of me
 be able to read one that has been replaced or forgotten, if there is any. The backup itself is `tabula-<UTC>.ndjson`, which
 contains every table row by row, with a checksum and a file of counts next to it. Only the word index is left out, because a
 restore builds it again. Keep the folder on a different disk from Docker's.
+
+The folder has to be private, too, because a backup contains everything the store does. On Linux and macOS,
+`ls -ld <folder>` should begin with `drwx------`; `mkdir -m 700 <folder>` makes a new one that way. A drive formatted for
+Windows ignores such a mode, and macOS can ignore the owners on an external drive. On Windows, that includes a folder which
+WSL shows under `/mnt`: a folder on a second drive usually takes over rights from the drive that let everybody with an
+account on the PC read it, and often change it. `icacls <folder>` in PowerShell shows them and changes nothing. If it lists
+`Users`, `Authenticated Users` or `Everyone`, in the language of your Windows, choose a folder inside your own user folder,
+or take these groups out of this one folder under Properties > Security > Advanced, after turning off inheritance there. The
+account that runs the backup must still be able to write to it.
 
 The timer runs the backup every day at 13:15 or, if the host was down at that time, as soon as it is up again. It runs its
 own copy of the scripts, in `/usr/local/lib/tabula-backup`, so you can move or delete your clone afterwards. To install it,

@@ -244,6 +244,24 @@ class RulingSaved(unittest.TestCase):
         self.assertEqual(line, "")
         self.assertIn("JSONDecodeError", log)
 
+    def test_the_installer_says_what_is_missing_without_claude(self):
+        deploy = os.path.dirname(HERE)
+        for there, said in ((["codex"], True), (["agy"], True), (["codex", "claude"], False), ([], False)):
+            with self.subTest(there=there), tempfile.TemporaryDirectory() as home:
+                for name in there:
+                    program = os.path.join(home, name + (".cmd" if os.name == "nt" else ""))
+                    with open(program, "w", encoding="utf-8") as file:
+                        file.write("exit 1\n")
+                    os.chmod(program, 0o755)
+                token = os.path.join(home, "token")
+                with open(token, "w", encoding="utf-8") as file:
+                    file.write("made-up-token\n")
+                env = {name: value for name, value in os.environ.items() if name.upper() != "PATH"} | {"PATH": home, "HOME": home, "USERPROFILE": home}
+                done = subprocess.run([sys.executable, os.path.join(deploy, "agents.py"), "show", deploy, "tabula", "http://127.0.0.1:1/mcp", token, "list", "{}"],
+                                      capture_output=True, env=env, cwd=home, encoding="utf-8")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual("asks Claude Code whether there was one" in done.stdout, said, done.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

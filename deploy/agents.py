@@ -5,8 +5,9 @@
 show says what put would change; put changes it and then asks; out takes all that is of NAME out; ask makes each agent
 call TOOL, one that only reads, with ARGUMENTS (JSON). FOLDER has hooks.json, with the hooks that go
 into the settings of each agent; below "Earlier programs" it names the programs that hooks of an older version started,
-and those hooks go with their programs. TOKEN is a file with the token that every agent gets. It goes into the agent's own settings, so that nothing has to be set in the
-environment, which is done in another way on every system. REPLACED is a server whose entries go.
+and those hooks go with their programs. "Without Claude Code" is what to say when Claude Code isn't there and others get
+hooks. TOKEN is a file with the token that every agent gets. It goes into the agent's own settings, so that nothing has
+to be set in the environment, which is done in another way on every system. REPLACED is a server whose entries go.
 
 It knows no server by itself, so any server that is reached over HTTP is put in with the same file. Each entry is cut
 into the text of its file or out of it, and before anything is written both texts are read and compared: all but the
@@ -584,6 +585,7 @@ class Server:
         self.folder = Path(folder)
         self.wanted = json.loads((self.folder / "hooks.json").read_text("utf-8"))
         self.earlier = self.wanted.pop("Earlier programs", [])
+        self.alone = self.wanted.pop("Without Claude Code", "")
         self.prompt = (
             f"Call the tool {tool} of the MCP server {name} once, with exactly these arguments: {arguments} "
             "Call nothing else, and end with the first line of its answer."
@@ -730,6 +732,8 @@ def main():
         raise Wrong(f"show, put, out or ask, not {act}")
     server, replaced = Server(*given[:6]), "".join(given[6:])
     found = list(agents(server, replaced))
+    if act in ("show", "put") and found and server.alone and not shutil.which("claude"):
+        say(server.alone)
     if act != "ask":
         files = [file for agent in found for file in agent.files]
         if act == "out":
