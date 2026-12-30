@@ -44,7 +44,7 @@ def written(content):
 
 
 def records(path, prompt):
-    """The transcript's last records, from the last end of a turn before this prompt; the file grows to hundreds of MB."""
+    """The transcript's last records, split at the end before this reply; the file grows to hundreds of MB."""
     size = os.path.getsize(path)
     length = 1 << 20
     while True:
@@ -53,7 +53,7 @@ def records(path, prompt):
             lines = file.read(length).split(b"\n")
         if length < size:
             lines = lines[1:]
-        found, ended, here = [], None, None
+        found, ended, here, last_end = [], None, None, None
         for line in lines:
             if not any(key in line for key in (b'"promptId"', b'"queued_command"', b'"type":"assistant"', b'"turn_duration"', b'"stop_hook_summary"')):
                 continue
@@ -67,8 +67,12 @@ def records(path, prompt):
                 here = len(found)
             elif here is not None and record.get("promptId") not in (None, prompt):
                 break
-            if here is None and record.get("subtype") in TURN_ENDED:
-                ended = len(found)
+            if record.get("subtype") in TURN_ENDED:
+                last_end = len(found)
+            # A blocked Stop continues with the same prompt id. A later reply makes that Stop
+            # the previous one; the summary after the last reply can be our own.
+            if here is None or record["type"] == "assistant":
+                ended = last_end
             found.append(record)
         if length >= size or (here is not None and ended is not None and any(r["type"] == "assistant" for r in found[:ended])):
             return ([], []) if here is None else (found[: ended or 0], found[ended or 0 :])

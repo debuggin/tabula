@@ -642,14 +642,7 @@ fn judged(text: &str, several: bool) -> Result<(), String> {
 /// Names the memories that are very near the one just saved.
 fn beside(id: &str, near: &[Hit]) -> String {
     let near = near.iter().filter(|hit| hit.score >= Some(VERY_NEAR)).take(3);
-    let near: Vec<String> = near.map(|hit| format!("{} | {}", head(&hit.memory), first_line(&hit.memory.text))).collect();
-    if near.is_empty() {
-        return String::new();
-    }
-    format!(
-        "\nVery near it are the memories below. If it takes the place of one, call change with id {id} and that one in replaces.\n{}",
-        fence(&near.join("\n"))
-    )
+    near.map(|hit| twice(id, &hit.memory)).collect()
 }
 
 fn instead_of(replaced: &[String]) -> String {
@@ -923,10 +916,13 @@ mod tests {
 
     #[test]
     fn only_what_is_very_near_is_named_beside_a_new_memory() {
-        let (store, [rule, alpha, _]) = store();
+        let (store, [rule, alpha, beta]) = store();
         let hit = |id: &str, score| Hit { memory: store.read(id).unwrap().0, score: Some(score) };
-        let answer = beside("the-new-one", &[hit(&rule, 0.71), hit(&alpha, 0.69)]);
-        assert!(answer.contains(&rule) && answer.contains("id the-new-one") && !answer.contains(&alpha), "{answer}");
+        let mut first = hit(&rule, 0.75);
+        first.memory.text.push_str("\nEven at night.");
+        let second = hit(&beta, 0.71);
+        let expected = twice("the-new-one", &first.memory) + &twice("the-new-one", &second.memory);
+        assert_eq!(beside("the-new-one", &[first, second, hit(&alpha, 0.69)]), expected);
         assert_eq!(beside("the-new-one", &[hit(&alpha, 0.69)]), "");
     }
 

@@ -49,6 +49,7 @@ def call(name, refused=False, prompt="now"):
 
 END = {"type": "system", "subtype": "stop_hook_summary"}
 OLD = [person("hello", "old"), agent("Hello."), END]
+CONTINUED = [END, meanwhile("Stop hook feedback: " + RULE, "task-notification"), agent("Only for today.")]
 WOKEN, SILENT, SAID = "woken", "silent", "said"
 # name: (records, stand-in for claude, what happens, words that have to be in the line)
 CASES = {
@@ -64,6 +65,10 @@ CASES = {
     "sent while the agent worked": ([*OLD, notice("a build ended"), agent(), meanwhile(RULE), agent()], YES, WOKEN, RULE),
     "in a turn that was broken off": ([*OLD, person(RULE, "broken"), agent(), person("go on"), agent()], YES, WOKEN, RULE),
     "judged at the end before": ([*OLD, person(RULE, "before"), agent(), END, notice("Stop hook feedback"), agent()], NEVER, SILENT, ""),
+    "same prompt after answering the hook": ([*OLD, person(RULE), agent(), *CONTINUED], YES, SILENT, ""),
+    "queued words already answered": ([*OLD, notice("a build ended"), meanwhile(RULE), agent(), *CONTINUED, END], YES, SILENT, ""),
+    "new words during the continuation": ([*OLD, person(RULE), agent(), *CONTINUED, meanwhile("always use lime"), agent()],
+                                          SAY % "'always use lime' if 'kiwi' not in asked else 'none'", WOKEN, "always use lime"),
     "the end of this turn is written already": ([*OLD, person(RULE), agent(), END], YES, WOKEN, RULE),
     "the next turn has begun": ([*OLD, person(RULE), agent(), END, person("other", "next"), *call("mcp__tabula__remember", prompt="next")], YES, WOKEN, RULE),
     "only a notice": ([*OLD, notice(RULE), agent()], NEVER, SILENT, ""),
