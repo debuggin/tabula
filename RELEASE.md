@@ -1,3 +1,6 @@
-Tabula lets your agents save decisions and find them again by meaning across sessions. The zip includes
-scripts to build the server in Docker from this release's commit and connect your agents on Linux, macOS
-or Windows. The migration guide explains how to bring in memories you already have.
+**Breaking change** — `change` no longer accepts `text` to replace an entire memory.
+To edit a memory, pass the exact passage in `old` and its replacement in `new`.
+The passage must appear exactly once.
+
+When `remember` finds a similar memory, it now asks the agent to compare the two
+and merge them only if they say the same thing, keeping the user's words from both.
