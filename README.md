@@ -1,5 +1,8 @@
 # Tabula
 
+[![Tests on main](https://github.com/debuggin/tabula/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/debuggin/tabula/actions/workflows/test.yml)
+[![Apache 2.0 licence](https://img.shields.io/github/license/debuggin/tabula)](LICENSE)
+
 Tabula is a long-term memory for AI agents. Agents forget constantly: when a new session starts, when a long
 conversation is compacted into a summary, and when something you said hours ago gets buried under everything said since.
 With Tabula, an agent can save decisions, rules and lessons learned, and find them again whenever it needs them by
