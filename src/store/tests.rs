@@ -47,8 +47,9 @@ pub(super) fn asked() -> Store {
     let four = store.remember(&new("a red lamp", &along(4), Some("beta"), std::slice::from_ref(&one))).unwrap().id;
     assert_eq!(store.forget(&one, "why").unwrap_err().to_string(), format!("{one} was replaced by {four}"));
     let vector = along(5);
+    let passage = store.passage(&four, "red", "white").unwrap();
     let change = Change {
-        text: Some(("a white lamp", &vector)),
+        passage: Some((&passage, &vector)),
         place: Some(Place::Project("gamma")),
         source: Some("another"),
         replaces: std::slice::from_ref(&three),
@@ -78,6 +79,30 @@ pub(super) fn asked() -> Store {
         store.forget(&memory.id, "only to be asked").unwrap();
     }
     store
+}
+
+#[test]
+fn one_passage_is_changed_alone_and_the_history_keeps_the_old_text() {
+    let mut store = store();
+    let before = "  “Café”\r\n\tred lamp  \nblue lamp\u{a0}\n";
+    let id = store.remember(&new(before, &along(1), None, &[])).unwrap().id;
+    for old in ["", "Red", "red lamp\n"] {
+        assert!(store.passage(&id, old, "white").unwrap_err().to_string().contains("exactly as it stands"));
+    }
+    assert!(store.passage(&id, "lamp", "light").unwrap_err().to_string().contains("more than once"));
+    assert!(store.passage(&id, before, "").is_err());
+    let passage = store.passage(&id, "red lamp  \n", "green lamp\n").unwrap();
+    let other = store.passage(&id, "blue ", "").unwrap();
+    let vector = along(2);
+    let change = Change { passage: Some((&passage, &vector)), place: None, source: None, replaces: &[], reason: None };
+    store.change(&id, &change).unwrap();
+    // The second edit was prepared before the first was saved.
+    let stale = Change { passage: Some((&other, &vector)), ..change };
+    assert!(store.change(&id, &stale).is_err());
+    let (memory, _, history) = store.read(&id).unwrap();
+    assert_eq!(memory.text.as_bytes(), "  “Café”\r\n\tgreen lamp\nblue lamp\u{a0}\n".as_bytes());
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].old_text.as_deref(), Some(before));
 }
 
 /// All statements the connection keeps prepared.

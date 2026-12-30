@@ -93,10 +93,11 @@ pub fn descriptions() -> Vec<Value> {
         ),
         tool(
             "change",
-            "Changes a memory, which keeps its id. The old text goes to its history. Give only what changes. To make several memories into one, change one of them and name the others in replaces.",
+            "Changes a memory, which keeps its id. The old text goes to its history. Give only what changes. Give old and new to change one passage. To make several memories into one, change one of them and name the others in replaces.",
             json!({
                 "id": id,
-                "text": {"type": "string", "description": format!("The whole new text, in about {WORDS} words at most")},
+                "old": {"type": "string", "description": "One passage of the memory, exactly as it stands there, to change it alone"},
+                "new": {"type": "string", "description": "What stands there instead"},
                 "replaces": replaces,
                 "reason": {"type": "string", "description": "Why it changes"},
                 "source": source,
@@ -146,6 +147,19 @@ impl Arguments {
 
     fn needed(&mut self, name: &str) -> Result<String, String> {
         self.text(name)?.ok_or_else(|| format!("{name} is missing"))
+    }
+
+    fn passage(&mut self) -> Result<Option<(String, String)>, String> {
+        if self.0.contains_key("text") {
+            return Err("change takes no text: give old and new to change one passage".into());
+        }
+        match (self.0.remove("old"), self.0.remove("new")) {
+            (None, None) => Ok(None),
+            (Some(Value::String(old)), Some(Value::String(new))) => Ok(Some((old, new))),
+            (None, _) | (_, None) => Err("old and new: they go together: the passage as it stands, and what stands there instead".into()),
+            (Some(Value::String(_)), _) => Err("new must be a text".into()),
+            _ => Err("old must be a text".into()),
+        }
     }
 
     fn texts(&mut self, name: &str) -> Result<Vec<String>, String> {
@@ -293,29 +307,37 @@ impl Tools {
     }
 
     async fn change(&self, mut given: Arguments, own_project: Option<String>) -> Result<String, Wrong> {
+        let passage = given.passage()?;
         let id = given.needed("id")?;
-        let (text, reason, source) = (given.text("text")?, given.text("reason")?, given.text("source")?);
+        let (reason, source) = (given.text("reason")?, given.text("source")?);
         let replaces = given.texts("replaces")?;
         let (global, project) = (given.flag("global")?, given.text("project")?);
         given.done()?;
-        let text = match text {
-            Some(text) => {
-                self.check(&text).await?;
-                let vector = self.embedder.memories(&[&text]).await?.remove(0);
-                Some((text, vector))
+        let (id, passage) = self
+            .store
+            .with(move |store| {
+                let id = store.find(&id)?;
+                let passage = passage.map(|(old, new)| store.passage(&id, &old, &new)).transpose()?;
+                Ok::<_, Wrong>((id, passage))
+            })
+            .await?;
+        let passage = match passage {
+            Some(passage) => {
+                self.check(&passage.text).await?;
+                let vector = self.embedder.memories(&[&passage.text]).await?.remove(0);
+                Some((passage, vector))
             }
             None => None,
         };
         self.store
             .with(move |store| {
                 let place = given_place(global, project.as_deref(), own_project.as_deref())?;
-                let id = store.find(&id)?;
                 let replaces = replaced(store, &replaces)?;
                 let known = store.projects()?;
                 let changed = store.change(
                     &id,
                     &Change {
-                        text: text.as_ref().map(|(text, vector)| (text.as_str(), vector.as_slice())),
+                        passage: passage.as_ref().map(|(passage, vector)| (passage, vector.as_slice())),
                         place,
                         source: source.as_deref(),
                         replaces: &replaces,
@@ -662,6 +684,22 @@ mod tests {
     /// The answer to a question that is most like the memory with this number.
     fn asked(store: &Store, n: usize, project: Option<&str>, limit: usize) -> Result<String, Wrong> {
         recalled(store, &["which lamp?".into()], Some(&[along(n)]), project.map(str::to_string), limit, usize::MAX)
+    }
+
+    #[test]
+    fn change_takes_old_and_new_instead_of_text() {
+        let change = descriptions().into_iter().find(|tool| tool["name"] == "change").unwrap();
+        let fields = &change["inputSchema"]["properties"];
+        assert_eq!(fields["old"]["type"], "string");
+        assert_eq!(fields["new"]["type"], "string");
+        assert!(fields.get("text").is_none());
+        let passage = |args: Value| Arguments(args.as_object().unwrap().clone()).passage();
+        assert_eq!(passage(json!({"old": "  ", "new": ""})), Ok(Some(("  ".into(), "".into()))));
+        assert_eq!(passage(json!({"project": "alpha"})), Ok(None));
+        for args in [json!({"old": "red"}), json!({"new": "blue"})] {
+            assert!(passage(args).unwrap_err().contains("go together"));
+        }
+        assert!(passage(json!({"text": "a white lamp"})).unwrap_err().contains("give old and new"));
     }
 
     #[test]

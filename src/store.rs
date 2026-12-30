@@ -83,9 +83,15 @@ pub struct New<'a> {
     pub reason: Option<&'a str>,
 }
 
+/// The memory before and after replacing one passage. Checking and embedding the result take place outside the write.
+#[derive(Debug)]
+pub struct Passage {
+    before: String,
+    pub text: String,
+}
+
 pub struct Change<'a> {
-    /// The new text with its vector.
-    pub text: Option<(&'a str, &'a [f32])>,
+    pub passage: Option<(&'a Passage, &'a [f32])>,
     pub place: Option<Place<'a>>,
     pub source: Option<&'a str>,
     pub replaces: &'a [String],
@@ -480,22 +486,43 @@ impl Store {
         })
     }
 
+    /// Puts one passage in the place of another, which must stand once in the memory.
+    pub fn passage(&self, id: &str, old: &str, new: &str) -> Result<Passage, Wrong> {
+        let before = living(&self.db, id)?.text;
+        let count = if old.is_empty() { 0 } else { before.matches(old).count() };
+        match count {
+            0 => Err(format!(
+                "old: no text of {id} has this passage. It must be given exactly as it stands there; read(ids=[\"{id}\"]) shows it"
+            )
+            .into()),
+            1 => {
+                let text = before.replacen(old, new, 1);
+                if text.trim().is_empty() {
+                    return Err("text is empty".into());
+                }
+                Ok(Passage { before, text })
+            }
+            _ => Err(format!("old: the passage stands more than once in {id}. Give more of it, so that it stands there once").into()),
+        }
+    }
+
     /// Changes a memory under its id; the old text goes to its history. It takes the place of those it replaces.
     pub fn change(&mut self, id: &str, change: &Change) -> Result<Memory, Wrong> {
         if change.replaces.iter().any(|other| other == id) {
-            return Err("a memory does not replace itself: give the new text in text".into());
+            return Err("a memory does not replace itself: give old and new to change one passage".into());
         }
         self.write(|db, changed| {
             let old = living(db, id)?;
             let replaced = change.replaces.iter().map(|id| living(db, id)).collect::<Result<Vec<_>, _>>()?;
             let place = common_place(change.place, replaced.iter().chain([&old]))?;
             let mut what = Vec::new();
-            if let Some((text, embedding)) = change.text {
-                if text == old.text {
-                    return Err("the new text is the old one".into());
+            let passage = change.passage.filter(|(p, _)| p.before != p.text);
+            if let Some((passage, embedding)) = passage {
+                if passage.before != old.text {
+                    return Err(format!("{id} changed in the meantime. read(ids=[\"{id}\"]) shows it").into());
                 }
                 let sql = "UPDATE memories SET text = ?2, way = ?3, embedding = ?4 WHERE n = ?1";
-                run(db, sql, params![old.n, text, WAY, blob(embedding)])?;
+                run(db, sql, params![old.n, passage.text, WAY, blob(embedding)])?;
             }
             if let Some(place) = place.filter(|p| *p != Place::of(&old)) {
                 run(db, "UPDATE memories SET project = ?2 WHERE n = ?1", params![old.n, place_number(db, place)?])?;
@@ -506,14 +533,14 @@ impl Store {
                 run(db, "UPDATE memories SET source = ?2 WHERE n = ?1", params![old.n, source])?;
                 what.push(format!("source was {}", old.source.as_deref().unwrap_or("none")));
             }
-            let itself = change.text.is_some() || !what.is_empty();
+            let itself = passage.is_some() || !what.is_empty();
             if !itself && replaced.is_empty() {
                 return Err("nothing to change: the memory is like this already".into());
             }
             if itself {
                 what.extend(change.reason.map(str::to_string));
                 let reason = (!what.is_empty()).then(|| what.join("; "));
-                record(db, old.n, "changed", None, reason.as_deref(), change.text.map(|_| old.text.as_str()))?;
+                record(db, old.n, "changed", None, reason.as_deref(), passage.map(|_| old.text.as_str()))?;
             }
             take_place(db, old.n, &replaced, change.reason)?;
             changed.extend(replaced.iter().map(|m| m.n).chain([old.n]));
