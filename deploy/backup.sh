@@ -118,6 +118,7 @@ docker run -d --name "$VERIFY" --network none \
   -v "$VERIFY_VOL":/data \
   -e TABULA_AUTH_TOKEN="$TOKEN-full" -e TABULA_READ_ONLY_TOKEN="$TOKEN" \
   "$IMAGE" >/dev/null
+sh "$TOOLS/wait.sh" "$VERIFY"
 tar -cf - -C "$TOOLS" tabula_backup_verify_server.py \
   | docker run -i --rm --network "container:$VERIFY" -u 1000:1000 -v "$VERIFY_VOL":/data:ro \
     -e TABULA_VERIFY_TOKEN="$TOKEN" "$PY" \

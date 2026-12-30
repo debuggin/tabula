@@ -317,15 +317,14 @@ mkdir -p tokens
 for t in full read; do [ -s tokens/$t.txt ] || openssl rand -hex 32 > tokens/$t.txt; done
 docker run -d --name tabula-fill -p 127.0.0.1:18769:8767 -v "$TV":/data \
   -e TABULA_AUTH_TOKEN="$(cat tokens/full.txt)" -e TABULA_READ_ONLY_TOKEN="$(cat tokens/read.txt)" "$TABULA"
-answers() { [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:18769/health)" = 200 ]; }
-for n in $(seq 60); do answers && break; sleep 1; done
-answers && docker inspect -f '{{.Name}} is up on {{range .Mounts}}{{.Name}}{{end}}' tabula-fill
+sh tabula/deploy/wait.sh tabula-fill &&
+  docker inspect -f '{{.Name}} is up on {{range .Mounts}}{{.Name}}{{end}}' tabula-fill
 ```
 
 The last command must print a line with the volume you chose. If it names another volume, the container of an earlier
 trial is still running and the new one wasn't started: run `docker rm -f tabula-fill`, which leaves the volume alone,
-and then the block again. If it prints nothing, check `docker logs tabula-fill`. Repeat the last three lines whenever
-you restart the server, and put a time limit on every wait in your own scripts as well.
+and then the block again. If startup fails, check `docker logs tabula-fill`. Repeat the last two lines whenever
+you restart the server.
 
 Each tool call is a single HTTP request to `http://127.0.0.1:18769/mcp`:
 

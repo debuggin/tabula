@@ -104,10 +104,7 @@ jobs:
             -e TABULA_AUTH_TOKEN=trial-write -e TABULA_READ_ONLY_TOKEN "tabula:${commit:0:12}"
           trap 'docker logs "$name"; docker rm -f "$name" > /dev/null' EXIT
           url="http://$(docker port "$name" 8767/tcp)"
-          until test "$(curl -fs "$url/health")" = ok; do
-            test "$(docker inspect -f '{{.State.Running}}' "$name")" = true
-            sleep 1
-          done
+          sh unpacked/deploy/wait.sh "$name"
           version=$(curl -fsS "$url/mcp" -H "Authorization: Bearer $TABULA_READ_ONLY_TOKEN" \
             -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
             -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"trial","version":"1"}}}' \

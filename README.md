@@ -41,8 +41,9 @@ If Docker runs in WSL but your agents run on Windows, put the clone and the cred
 such as `/mnt/c/Users/<you>`, which is `/c/Users/<you>` in Git Bash. Don't use `~` in that case, because WSL and Git
 Bash each have their own home folder.
 
-When the server is ready, `curl http://127.0.0.1:8769/health` prints `ok`. You can then connect it to Claude Code, Codex
-and Antigravity by running the installer from the clone, on the system where your agents run (on Windows, in Git Bash).
+`run_live.sh` waits for Docker to report `healthy`. Once the store and search model are ready,
+`curl http://127.0.0.1:8769/health` prints `ok`. You can then connect Tabula to Claude Code, Codex and Antigravity
+by running the installer from the clone, on the system where your agents run (on Windows, in Git Bash).
 The installer needs Python 3.11 or newer.
 
 ```sh

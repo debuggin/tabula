@@ -13,6 +13,7 @@
 mod broad;
 mod caller;
 mod embed;
+mod health;
 mod ids;
 mod mcp;
 mod store;
@@ -26,7 +27,7 @@ use axum::Router;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::post;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -41,9 +42,17 @@ struct App {
     read_only: [u8; 32],
 }
 
-#[tokio::main]
-async fn main() {
-    if let Err(cause) = run().await {
+fn main() {
+    let result = if std::env::args_os().nth(1).as_deref() == Some("health".as_ref()) {
+        setting("TABULA_LISTEN").and_then(|listen| {
+            use std::net::ToSocketAddrs;
+            let address = listen.to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("no listen address")?;
+            health::check(address)
+        })
+    } else {
+        run()
+    };
+    if let Err(cause) = result {
         eprintln!("tabula: {cause}");
         std::process::exit(1);
     }
@@ -53,32 +62,50 @@ fn setting(name: &str) -> Result<String, String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty()).ok_or_else(|| format!("{name} is not set"))
 }
 
+#[tokio::main]
 async fn run() -> Result<(), String> {
     // First of all, so that a wish to stop also counts while the models load.
     let stop = told_to_stop().map_err(|e| format!("listen for the signal to stop: {e}"))?;
     let listen = setting("TABULA_LISTEN")?;
+    let listener = TcpListener::bind(&listen).await.map_err(|e| format!("listen on {listen}: {e}"))?;
+    let mut problem = "server credentials unavailable";
+    let (app, closed) = match prepare(&mut problem).await {
+        Ok(ready) => ready,
+        Err(cause) => {
+            eprintln!("tabula: {problem}: {cause}");
+            health::failed(listener, problem, stop).await;
+            return Err(cause);
+        }
+    };
+    // A note has the arguments of the call in it, and more.
+    let told = post(told).layer(DefaultBodyLimit::max(2 * LONGEST));
+    let routes = Router::new()
+        .route("/mcp", post(mcp).layer(DefaultBodyLimit::max(LONGEST)))
+        .route("/caller", told)
+        .with_state(Arc::new(app))
+        .merge(health::routes(None));
+    eprintln!("tabula {} on {listen}", env!("CARGO_PKG_VERSION"));
+    serve(listener, routes, stop, closed).await?;
+    eprintln!("tabula stopped");
+    Ok(())
+}
+
+async fn prepare(problem: &mut &'static str) -> Result<(App, JoinHandle<Result<(), String>>), String> {
     let (full, read_only) = (digest(&setting("TABULA_AUTH_TOKEN")?), digest(&setting("TABULA_READ_ONLY_TOKEN")?));
+    *problem = "store unavailable";
     let mut store = store::Store::open(&PathBuf::from(setting("TABULA_STORE")?))?;
+    *problem = "embedding model unavailable";
     let embedder = embed::Embedder::load(&PathBuf::from(setting("TABULA_MODEL")?), &PathBuf::from(setting("TABULA_ONNX_RUNTIME")?)).await?;
+    *problem = "decision model unavailable";
     let broad = broad::Broad::new(setting("TABULA_LLAMA_SERVER")?.into(), setting("TABULA_DECISION_MODEL")?.into())?;
+    *problem = "search index unavailable";
     let renewed = store.renew_vectors(&embedder).await?;
     if renewed > 0 {
         eprintln!("made {renewed} vectors anew");
     }
     let (store, closed) = store::Owner::new(store);
     let app = App { tools: tools::Tools { store, embedder, broad }, notes: caller::Notes::new(), full, read_only };
-    // A note has the arguments of the call in it, and more.
-    let told = post(told).layer(DefaultBodyLimit::max(2 * LONGEST));
-    let routes = Router::new()
-        .route("/health", get("ok"))
-        .route("/mcp", post(mcp).layer(DefaultBodyLimit::max(LONGEST)))
-        .route("/caller", told)
-        .with_state(Arc::new(app));
-    let listener = TcpListener::bind(&listen).await.map_err(|e| format!("listen on {listen}: {e}"))?;
-    eprintln!("tabula {} on {listen}", env!("CARGO_PKG_VERSION"));
-    serve(listener, routes, stop, closed).await?;
-    eprintln!("tabula stopped");
-    Ok(())
+    Ok((app, closed))
 }
 
 /// Serves until `stop`. Then it takes no new calls, answers those that run, and returns once the store is `closed`.
@@ -163,6 +190,7 @@ async fn mcp(State(app): State<Arc<App>>, headers: HeaderMap, message: String) -
 
 #[cfg(test)]
 mod tests {
+    use axum::routing::get;
     use std::net::SocketAddr;
     use std::path::Path;
 

@@ -56,7 +56,10 @@ yourself, [back it up](#back-up) and read the backup, which is a text file with 
 never touch the file the server is working with.
 
 The [README](../README.md#start-it) shows how to create the two tokens and start the server for the first time.
-`docker logs tabula` then says `tabula <version> on 0.0.0.0:8767`, which is the address inside the container. When idle, the
+`run_live.sh` waits for Docker to report `healthy`. Docker asks `/health` inside the container and allows ten minutes
+for startup. A failed check changes the status without restarting the server.
+If startup fails, the server gives the check time to record which component failed before exiting.
+On success, `docker logs tabula` says `tabula <version> on 0.0.0.0:8767`, the address inside the container. When idle, the
 server uses a little over 100 MB of memory per processor, or 2.4 GB on 21 of them. While memories are being saved it uses
 about 3 GB more, which it releases two minutes after the last one.
 
@@ -193,7 +196,7 @@ backup folder and has a group of the same name, as is usual on Debian, Ubuntu an
 
 ```sh
 install -D -m 644 -t /usr/local/lib/tabula-backup backup.sh retention.sh tabula_backup.py \
-  tabula_backup_verify_server.py tabula_retention.py
+  tabula_backup_verify_server.py tabula_retention.py wait.sh
 install -m 644 -t /etc/systemd/system systemd/tabula-backup@.service systemd/tabula-backup@.timer
 systemctl daemon-reload
 systemctl enable --now tabula-backup@<user>.timer

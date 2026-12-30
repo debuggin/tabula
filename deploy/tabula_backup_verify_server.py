@@ -10,7 +10,6 @@ import json
 import os
 import sqlite3
 import sys
-import time
 import urllib.request
 
 URL = "http://127.0.0.1:8767"
@@ -31,15 +30,6 @@ def tool(name, **arguments):
         sys.exit(f"{name}: {text}")
     return text
 
-
-for _ in range(90):
-    try:
-        urllib.request.urlopen(URL + "/health", timeout=10).close()
-        break
-    except OSError:
-        time.sleep(2)
-else:
-    sys.exit("restored server never answered /health")
 
 db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
 problems = []

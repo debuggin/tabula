@@ -45,4 +45,5 @@ docker run -d --name "$NAME" --restart unless-stopped --stop-timeout 120 \
   -v "$VOLUME":/data \
   -e TABULA_AUTH_TOKEN="$RW" -e TABULA_READ_ONLY_TOKEN="$RO" \
   "$IMAGE"
+sh "$(dirname "$0")/wait.sh" "$NAME"
 echo "run_live: started $NAME from $IMAGE ($ID) on the volume $VOLUME"

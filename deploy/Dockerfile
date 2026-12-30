@@ -62,4 +62,5 @@ LABEL org.opencontainers.image.revision="${TABULA_COMMIT}"
 ENV TABULA_STORE=/data/tabula.db TABULA_MODEL=/model TABULA_ONNX_RUNTIME=/usr/local/lib/libonnxruntime.so \
     TABULA_DECISION_MODEL=/model/decision.gguf TABULA_LLAMA_SERVER=/usr/local/lib/llama/llama-server TABULA_LISTEN=0.0.0.0:8767
 USER 1000:1000
+HEALTHCHECK --start-period=10m --interval=10s --timeout=5s CMD ["/usr/local/bin/tabula", "health"]
 ENTRYPOINT ["/usr/local/bin/tabula"]
