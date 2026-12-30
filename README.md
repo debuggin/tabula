@@ -58,6 +58,9 @@ t-zk654 0.76 harbour | Tickets are never sold for a boat that has been called of
 
 The 0.76 says how similar the memory is to the question; the closer to 1, the better the match.
 
+If your agents already have memories, in another tool or in plain files, have the agent that leads the move read
+[docs/migrating.md](docs/migrating.md) first.
+
 ## Why Tabula exists
 
 I have a lot of AI coding agents working for me, and they forget things all the time, right in the middle of the work.
