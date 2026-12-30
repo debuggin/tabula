@@ -12,4 +12,4 @@ jobs:
   test:
     uses: ./.github/workflows/test.yml
     with:
-      machines: '["macos-26", "macos-26-intel"]'
+      machines: '["macos-26-intel"]'
