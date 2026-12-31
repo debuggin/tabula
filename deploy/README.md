@@ -123,12 +123,13 @@ shows the first 100 characters of each. At any other time it shows the whole tex
 | When | What the agent is shown |
 |---|---|
 | After its context has been compacted | The memories it saved or changed since the previous compaction, and those it had looked up most often, each as it stands today |
-| When the user sends a message | The three memories closest to the message that the agent has not read yet, closest first; nothing if the message is only a notice that a background program or another agent has finished |
+| When the user sends a message | Up to three memories at least 0.36 similar to the message that the agent has not read yet, closest first; nothing if none reaches 0.36 or the message is only a notice that a background program or another agent has finished |
 | Before it instructs another agent, asks the user a question, or runs a command that is hard to undo: `git` commands such as `commit`, `merge`, `push` or `reset`, or commands that delete files, containers or images or end a process | The three memories closest to that text that the agent has not read yet, closest first |
 
 The hook searches for the whole text and for up to 30 of its sentences, except very short ones. It leaves out memories that
-the agent has already read since its last compaction and shows the next closest ones instead. When there is nothing to show,
-it stays silent. It stores nothing of its own: what the agent saved and looked up comes from the conversation's transcript,
+the agent has already read since its last compaction and shows the next closest ones instead. At a user message, memories
+below 0.36 similarity are left out so brief replies stay silent; for those actions, no similarity floor is applied. When
+there is nothing to show, it stays silent. It stores nothing of its own: what the agent saved and looked up comes from the conversation's transcript,
 and the address and the token come from the agent's own settings. In Claude Code, the project's `.mcp.json` takes precedence
 over your user settings.
 

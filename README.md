@@ -238,7 +238,9 @@ there a hook refuses the change before it reaches the server.
 The installer adds two more hooks to all three. One shows the agent memories that matter right now and that it doesn't
 already have in its context: after its context has been compacted, when you send a message, and before it instructs
 another agent, asks you a question or runs a command such as `git push` or `rm` (in Antigravity, only right after such a
-command). The other reminds the agent once about any decisions it seems to have missed, even if it saved others. Across Claude Code,
+command). When you send a message, it leaves out memories below 0.36 similarity and stays silent if none reaches that
+score; for those actions, it shows the closest matches with no floor. The other reminds the agent once about any
+decisions it seems to have missed, even if it saved others. Across Claude Code,
 Codex and Antigravity alike, if Claude Code is installed on the machine the hook asks a Claude model on your own account,
 sending your messages, the end of the agent's reply before each message, and the text the agent saved in Tabula that turn;
 if Claude Code is installed and fails, the hook reports that failure once and does not switch to the built-in model. If

@@ -3,8 +3,9 @@
 It shows what the agent does not have in view, and says nothing when there is nothing:
 - after a compaction: what was ruled since the compaction before, and the memories the agent had looked up most often,
   each as it holds today;
-- at a message, and before an act that changes something: the three rulings nearest to it that it has not read since. The
-  mere notice that a background program or an agent has ended is no such message.
+- at a message: up to three rulings nearest to it, at least 0.36 similar, that it has not read since; the mere notice that a
+  background program or an agent has ended is no such message;
+- before an act that changes something: the three rulings nearest to it that it has not read since.
 
 What the agent has in view it takes from the transcript, so it keeps nothing itself. Where tabula is, it takes from the
 settings of the program the agent runs in, where it stands anyway. Whatever goes wrong, the agent works on: the hook says so
@@ -27,9 +28,12 @@ import time
 STARTED = time.monotonic()
 # Seconds for all that is asked of tabula; Claude Code ends a hook after the ten that hooks.json gives it.
 TIME = 8.0
-# So many rulings at a message or an act, the nearest first, however near: a least likeness kept the right one out more
-# often than a wrong one, and a wall of text is read by nobody.
+# So many rulings at a message or an act, the nearest first: a wall of text is read by nobody.
 LINES = 3
+# Least likeness for a ruling shown at a message. Measured on recorded turns as of each turn: at 0.36, 33 of 34 governing
+# rulings shown at messages stay (46 of 47 with acts) while 8 of 9 short replies like "yes" and "ok" (3 of 3 in the second
+# set) and 4 of 28 turns without a governing ruling stay silent. Acts keep no floor.
+MESSAGE_FLOOR = 0.36
 # A text is asked about as a whole and by its sentences, each of which may touch another ruling: at most so many of them, none
 # shorter than this, and so many answers to each, since some of them were read already.
 SENTENCES, SHORTEST, ANSWERS = 30, 25, 40
@@ -274,7 +278,7 @@ def excerpt(text):
 # The moments
 
 
-def near(tabula, text, view):
+def near(tabula, text, view, floor=None):
     """The rulings nearest to this text or to one of its sentences that the agent has not read since the last compaction."""
     whole = " ".join(text.split())
     if not whole:
@@ -288,6 +292,8 @@ def near(tabula, text, view):
         # Its text stands at the first question that found it; the others only point there.
         texts.setdefault(memory, text.strip())
     nearest = sorted(likeness, key=lambda memory: -likeness[memory])
+    if floor is not None:
+        nearest = [memory for memory in nearest if likeness[memory] >= floor]
     # Read is what stands there as it would be shown here, with all its lines.
     unread = (memory for memory in nearest if not in_view(texts[memory][:SHARE], view))
     return [
@@ -296,8 +302,8 @@ def near(tabula, text, view):
     ]
 
 
-def rulings_on(event, text, view):
-    return say(view, [("Rulings on this, in tabula:", ask(event, lambda tabula: near(tabula, text, view)))])
+def rulings_on(event, text, view, floor=None):
+    return say(view, [("Rulings on this, in tabula:", ask(event, lambda tabula: near(tabula, text, view, floor)))])
 
 
 def at_message(event):
@@ -308,7 +314,7 @@ def at_message(event):
     # A notice has its content in these two; the rest is paths and numbers.
     parts = re.findall(r"<(summary|result)>(.*?)</\1>", text, re.S) if "<task-notification>" in text else []
     text = " ".join(part for _, part in parts) or re.sub(r"<[^>\n]{1,80}>", " ", text)
-    return rulings_on(event, text, view)
+    return rulings_on(event, text, view, MESSAGE_FLOOR)
 
 
 def act_of(event):

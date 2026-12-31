@@ -156,14 +156,32 @@ class HookTest(unittest.TestCase):
 
 
 class Ordinary(HookTest):
-    def test_the_nearest_three_however_near(self):
-        self.found = [(f"t-2222{c}", 0.3, c * 300) for c in "345678"]
+    def test_a_message_shows_at_most_three_from_the_floor_up(self):
+        self.found = [(f"t-2222{c}", 0.36, c * 300) for c in "345678"]
         lines = self.message().splitlines()
         self.assertEqual(lines, ["Rulings on this, in tabula:"] + [f"t-2222{c} | {c * 300}" for c in "345"])
+        self.transcript.write_text(BOUNDARY, "utf-8")
+        self.found = [("t-22223", 0.36, "at floor"), ("t-22224", 0.35, "just below"), ("t-22225", 0.05, "far")]
+        self.assertEqual(self.message().splitlines(), ["Rulings on this, in tabula:", "t-22223 | at floor"])
+        self.assertEqual(self.message(), "", "only rulings below the floor remain")
+        for found in (
+            [("t-33333", 0.35, "just below"), ("t-33334", 0.05, "far")],
+            [("t-33335", -0.10, "negative")],
+            [],
+        ):
+            self.transcript.write_text(BOUNDARY, "utf-8")
+            self.found = found
+            self.assertEqual(self.message(), "")
+        self.transcript.write_text(BOUNDARY, "utf-8")
+        self.found = [("t-22223", 0.30, "the lamp"), ("t-22223", 0.36, "see question 1"), ("t-22224", 0.35, "the door")]
+        self.assertEqual(self.message().splitlines(), ["Rulings on this, in tabula:", "t-22223 | the lamp"])
+
+    def test_an_act_still_shows_the_nearest_three_below_the_floor(self):
+        self.found = [(f"t-2222{c}", 0.35, c * 300) for c in "345678"]
+        lines = self.act("Bash", {"command": "rm lamp"}).splitlines()
+        self.assertEqual(lines, ["Rulings on this, in tabula:"] + [f"t-2222{c} | {c * 300}" for c in "345"])
         self.found = [("t-33333", 0.05, "far")]
-        self.assertIn("t-33333 | far", self.message())
-        self.found = []
-        self.assertEqual(self.message(), "")
+        self.assertIn("t-33333 | far", self.act("Bash", {"command": "git push"}))
 
     def test_the_longest_memories_are_shown_whole(self):
         self.found = [(f"t-2222{c}", 0.9, c * 880) for c in "345"]
@@ -667,6 +685,31 @@ class Elsewhere(HookTest):
         for tool in ("remember", "change", "forget", "link"):
             self.assertEqual([*refused(tool), *refused(tool, "c2"), *refused(tool, "c1", "c0")], [False] * 2 + [True] * 4, tool)
         self.assertEqual([*refused("recall", "c2"), *refused("remember", "c2", server="other")], [False] * 4)
+
+    def test_the_message_floor_holds_in_codex_and_antigravity(self):
+        self.found = [("t-22223", 0.36, "at floor"), ("t-22224", 0.35, "just below")]
+        self.assertEqual(
+            self.codex("UserPromptSubmit", prompt="who may take the lamp?").splitlines(),
+            ["Rulings on this, in tabula:", "t-22223 | at floor"],
+        )
+        self.found = [("t-22224", 0.35, "just below")]
+        self.assertEqual(self.codex("UserPromptSubmit", prompt="yes"), "")
+        self.assertEqual(
+            self.codex("PreToolUse", tool_name="Bash", tool_input={"command": "rm lamp"}).splitlines(),
+            ["Rulings on this, in tabula:", "t-22224 | just below"],
+        )
+        self.transcript.write_text("")
+
+        def user(text):
+            return {"type": "USER_INPUT", "content": f"<USER_REQUEST>\n{text}\n</USER_REQUEST>"}
+
+        self.found = [("t-22223", 0.36, "at floor"), ("t-22224", 0.35, "just below")]
+        self.assertEqual(self.antigravity(user("who may take the lamp?")).splitlines(), ["Rulings on this, in tabula:", "t-22223 | at floor"])
+        self.found = [("t-22224", 0.35, "just below")]
+        self.assertEqual(self.antigravity({"type": "PLANNER_RESPONSE", "tool_calls": []}, user("yes")), "")
+        commit = {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "git commit"}}]}
+        done = {"type": "GENERIC", "status": "DONE", "content": "x"}
+        self.assertIn("t-22224 | just below", self.antigravity(commit, done))
 
     def test_down(self):
         self.tabula.close()
