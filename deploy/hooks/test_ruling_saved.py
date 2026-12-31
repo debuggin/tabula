@@ -2,12 +2,16 @@
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -17,6 +21,7 @@ sys.path.insert(0, sys.argv[1]); sys.argv = [sys.argv[1] + "/ruling_saved.py", *
 import ruling_saved
 run = subprocess.run
 subprocess.run = lambda command, **more: run([sys.executable, "-c", sys.argv[1], *command[1:]], **more)
+ruling_saved.shutil.which = lambda name: name
 ruling_saved.SECONDS = 5
 sys.exit(ruling_saved.main())
 """
@@ -218,6 +223,140 @@ def play(name):
         shutil.rmtree(folder)
 
 
+def clean_env(path_dir, home):
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name.upper() not in ("PATH", "HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CLAUDE_PROJECT_DIR", "CODEX_HOME")
+    }
+    return env | {"PATH": path_dir, "HOME": home, "USERPROFILE": home}
+
+
+def make_bin(folder, name, code=None):
+    helper = None
+    if code is not None:
+        helper = os.path.join(folder, f"_{name}_stub.py")
+        with open(helper, "w", encoding="utf-8") as file:
+            file.write(code)
+    program = os.path.join(folder, name + (".cmd" if os.name == "nt" else ""))
+    if os.name == "nt":
+        body = f'@echo off\r\n"{sys.executable}" "{helper}" %*\r\n' if helper else "@echo off\r\nexit /b 1\r\n"
+    else:
+        body = f'#!/bin/sh\nexec "{sys.executable}" "{helper}" "$@"\n' if helper else "#!/bin/sh\nexit 1\n"
+    with open(program, "w", encoding="utf-8") as file:
+        file.write(body)
+    os.chmod(program, 0o755)
+    return program
+
+
+def write_tabula_settings(home, program, url, token):
+    if program == "claude":
+        with open(os.path.join(home, ".claude.json"), "w", encoding="utf-8") as file:
+            json.dump({"mcpServers": {"tabula": {"type": "http", "url": url, "headers": {"Authorization": f"Bearer {token}"}}}}, file)
+    elif program == "codex":
+        os.makedirs(os.path.join(home, ".codex"), exist_ok=True)
+        with open(os.path.join(home, ".codex", "config.toml"), "w", encoding="utf-8") as file:
+            file.write(f'[mcp_servers.tabula]\nurl = "{url}"\nhttp_headers = {{ Authorization = "Bearer {token}" }}\n')
+    else:
+        os.makedirs(os.path.join(home, ".gemini", "config"), exist_ok=True)
+        with open(os.path.join(home, ".gemini", "config", "mcp_config.json"), "w", encoding="utf-8") as file:
+            json.dump({"mcpServers": {"tabula": {"serverUrl": url, "headers": {"Authorization": f"Bearer {token}"}}}}, file)
+
+
+class FakeTabula:
+    """In-process loopback HTTP server standing in for Tabula's POST /rulings."""
+
+    def __init__(self, handler):
+        self.calls = []
+        self._handler = handler
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length)
+                auth = self.headers.get("Authorization", "")
+                outer.calls.append((self.path, auth, raw))
+                status, payload = outer._handler(self.path, auth, raw)
+                if status is None:
+                    return
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json" if status == 200 else "text/plain")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                except OSError:
+                    pass
+
+            def log_message(self, format, *args):
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self._server.server_address[1]
+        self.url = f"http://127.0.0.1:{self.port}/mcp"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def run_hook_real(program, records, env, timeout_override=None, more=None):
+    folder = tempfile.mkdtemp()
+    try:
+        for file in ("ruling_saved.py", "tabula_hook.py"):
+            shutil.copy(os.path.join(HERE, file), folder)
+        path = os.path.join(folder, "t.jsonl")
+        with open(path, "w", encoding="utf-8", newline="\n") as file:
+            file.write("".join(json.dumps(record, separators=(",", ":")) + "\n" for record in records))
+        if program == "claude":
+            said = {"session_id": "s", "transcript_path": path, "prompt_id": "now", "stop_hook_active": False}
+            args = []
+        elif program == "codex":
+            said = {"session_id": "s", "transcript_path": path}
+            args = ["codex"]
+        else:
+            own = os.path.join(folder, "brain", "c1")
+            os.makedirs(own)
+            with open(os.path.join(folder, "history.jsonl"), "w", encoding="utf-8") as file:
+                file.write('{"display":"hello","conversationId":"c1"}\n')
+            said = {"conversationId": "c1", "rootConversationId": "c1", "transcriptPath": path, "artifactDirectoryPath": own}
+            args = ["antigravity"]
+        if more:
+            said.update(more)
+        if timeout_override is None:
+            cmd = [sys.executable, os.path.join(folder, "ruling_saved.py"), *args]
+        else:
+            runner = f"import sys; sys.path.insert(0, {folder!r}); sys.argv = [{os.path.join(folder, 'ruling_saved.py')!r}, *{args!r}]; import ruling_saved; ruling_saved.SECONDS = {timeout_override!r}; sys.exit(ruling_saved.main())"
+            cmd = [sys.executable, "-c", runner]
+        done = subprocess.run(cmd, input=json.dumps(said).encode(), capture_output=True, env=env)
+        return result_of(done, folder)
+    finally:
+        shutil.rmtree(folder)
+
+
+def sample_records(program, text=RULE, saved_text=None):
+    if program == "claude":
+        saves_call = call("mcp__tabula__remember", text=saved_text) if saved_text else []
+        return [*OLD, agent("Shall all files go in kiwi?"), person(text), *saves_call, agent()]
+    if program == "codex":
+        saves_call = [saves(text=saved_text)] if saved_text else []
+        return [meta(), *BEFORE, codex(text), *saves_call, codex("ok", "AgentMessage")]
+    saves_call = (
+        [step("PLANNER_RESPONSE", tool_calls=[{"name": "mcp_tabula_remember", "args": {"text": saved_text}}]), step("GENERIC", "saved")]
+        if saved_text
+        else []
+    )
+    return [*ANSWERED, typed(text), *saves_call, step("PLANNER_RESPONSE", "ok")]
+
+
 class RulingSaved(unittest.TestCase):
     maxDiff = None
 
@@ -285,10 +424,142 @@ class RulingSaved(unittest.TestCase):
         finally:
             shutil.rmtree(folder)
 
-    def test_no_claude(self):
-        env = {name: value for name, value in os.environ.items() if name.upper() != "PATH"} | {"PATH": ""}
-        line, log = self.direct(b'{"session_id":"s","transcript_path":PATH,"prompt_id":"now"}', 2, env=env)
-        self.check_failure(line, log, "claude did not start")
+    def test_path_matrix_routes_to_claude_or_tabula(self):
+        token = "secret-tabula-token-999"
+        for bins in (["agy"], ["codex"], ["claude"], []):
+            has_claude = "claude" in bins
+            for program in ("claude", "codex", "antigravity"):
+                for found_rulings in ([], [RULE]):
+                    with self.subTest(bins=bins, program=program, found=bool(found_rulings)), tempfile.TemporaryDirectory() as home:
+                        path_dir = os.path.join(home, "bin")
+                        os.makedirs(path_dir)
+                        claude_calls_file = os.path.join(home, "claude_calls.json")
+                        claude_stub = (
+                            "import json, sys\n"
+                            f"open({claude_calls_file!r}, 'w', encoding='utf-8').write(json.dumps({{'argv': sys.argv[1:], 'stdin': sys.stdin.buffer.read().decode('utf-8')}}))\n"
+                            f"print(json.dumps({{'is_error': False, 'result': {((found_rulings[0]) if found_rulings else 'none')!r}}}))\n"
+                        )
+                        for name in bins:
+                            make_bin(path_dir, name, claude_stub if name == "claude" else None)
+
+                        def handle(path, auth, raw, reply_list=found_rulings):
+                            if path != "/rulings" or auth != f"Bearer {token}":
+                                return 401, b"bad auth"
+                            return 200, json.dumps({"rulings": reply_list}).encode("utf-8")
+
+                        with FakeTabula(handle) as server:
+                            write_tabula_settings(home, program, server.url, token)
+                            env = clean_env(path_dir if bins else "", home)
+                            records = sample_records(program, text=RULE + "\nsecond line", saved_text=MEMORY)
+                            code, out, err, log = run_hook_real(program, records, env)
+                            self.assertEqual(log, "")
+                            if has_claude:
+                                self.assertEqual(server.calls, [], "must ask claude, not tabula")
+                                recorded = json.loads(Path(claude_calls_file).read_text("utf-8"))
+                                self.assertIn("--setting-sources", recorded["argv"])
+                                self.assertIn("--strict-mcp-config", recorded["argv"])
+                                self.assertIn("--no-session-persistence", recorded["argv"])
+                            else:
+                                self.assertEqual(len(server.calls), 1, "must ask tabula POST /rulings")
+                                req_path, req_auth, req_body = server.calls[0]
+                                self.assertEqual(req_path, "/rulings")
+                                self.assertEqual(req_auth, f"Bearer {token}")
+                                sent = json.loads(req_body)
+                                self.assertEqual(sent["saved"], [MEMORY])
+                                self.assertIn("\n", sent["messages"][0]["owner"])
+                                self.assertIn("Shall all files go in kiwi?", sent["messages"][0]["before"])
+                            if not found_rulings:
+                                self.assertEqual((code, out, err, log), (0, "", "", ""))
+                            elif program == "antigravity":
+                                self.assertEqual((code, err), (0, ""))
+                                answer = json.loads(out)
+                                self.assertEqual(answer["decision"], "continue")
+                                self.assertIn(RULE, answer["reason"])
+                                self.assertNotIn("\n", answer["reason"])
+                            else:
+                                self.assertEqual((code, out), (2, ""))
+                                self.assertIn(RULE, err)
+                                self.assertNotIn("\n", err)
+
+    def test_claude_present_and_failing_does_not_fall_back_to_tabula(self):
+        token = "secret-tabula-token-888"
+        failures = (
+            ("not logged in", "import json, sys; print(json.dumps({'is_error': True, 'result': 'Not logged in'})); sys.exit(1)", "Not logged in"),
+            ("crash", "import sys; sys.stderr.write('out of quota\\n'); sys.exit(1)", "out of quota"),
+        )
+        for label, stub_code, expected_cause in failures:
+            for program in ("claude", "codex", "antigravity"):
+                with self.subTest(label=label, program=program), tempfile.TemporaryDirectory() as home:
+                    path_dir = os.path.join(home, "bin")
+                    os.makedirs(path_dir)
+                    make_bin(path_dir, "claude", stub_code)
+                    with FakeTabula(lambda path, auth, raw: (200, b'{"rulings": []}')) as server:
+                        write_tabula_settings(home, program, server.url, token)
+                        code, out, err, log = run_hook_real(program, sample_records(program), clean_env(path_dir, home))
+                        self.assertEqual(server.calls, [], "must not silently fall back to tabula when claude fails")
+                        if program == "antigravity":
+                            self.assertEqual((code, err), (0, ""))
+                            line = json.loads(out)["reason"]
+                        else:
+                            self.assertEqual((code, out), (2, ""))
+                            line = err
+                        self.check_failure(line, log, expected_cause)
+
+    def test_tabula_fallback_errors_and_edge_cases(self):
+        token = "super-secret-bearer-token-42"
+
+        # 1. Server status/parse/timeout/missing-settings errors report once and never leak token.
+        cases = (
+            ("refused token", lambda p, a, b: (401, b"a valid bearer token is needed"), "tabula refused the token", None),
+            ("model broke", lambda p, a, b: (503, b"the decision model: llama-server ended"), "tabula answered with 503: the decision model", None),
+            ("bad json", lambda p, a, b: (200, b"not json"), "tabula's answer can't be read", None),
+            ("wrong shape", lambda p, a, b: (200, b'{"rulings": [1]}'), "tabula's answer can't be read", None),
+            ("slow", lambda p, a, b: (time.sleep(2.0), (200, b'{"rulings": []}'))[1], "no answer from tabula within", 0.3),
+        )
+        for name, handler, expected_cause, timeout_override in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as home:
+                with FakeTabula(handler) as server:
+                    write_tabula_settings(home, "antigravity", server.url, token)
+                    code, out, err, log = run_hook_real("antigravity", sample_records("antigravity"), clean_env("", home), timeout_override=timeout_override)
+                    self.assertEqual((code, err), (0, ""))
+                    line = json.loads(out)["reason"]
+                    self.check_failure(line, log, expected_cause)
+                    self.assertNotIn(token, line)
+                    self.assertNotIn(token, log)
+
+        # 2. Missing Tabula settings when claude is absent.
+        with self.subTest("missing settings"), tempfile.TemporaryDirectory() as home:
+            code, out, err, log = run_hook_real("codex", sample_records("codex"), clean_env("", home))
+            self.assertEqual((code, out), (2, ""))
+            self.check_failure(err, log, "tabula: it is not in the settings of Codex")
+
+        # 3. Unreachable Tabula port when claude is absent.
+        with self.subTest("unreachable"), tempfile.TemporaryDirectory() as home:
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                dead_port = sock.getsockname()[1]
+            write_tabula_settings(home, "codex", f"http://127.0.0.1:{dead_port}/mcp", token)
+            code, out, err, log = run_hook_real("codex", sample_records("codex"), clean_env("", home))
+            self.assertEqual((code, out), (2, ""))
+            self.check_failure(err, log, "tabula can't be reached")
+            self.assertNotIn(token, err)
+            self.assertNotIn(token, log)
+
+        # 4. Multiline quote returned by Tabula is flattened to a single line, and lone surrogates stay valid UTF-8.
+        with self.subTest("multiline quote and lone surrogate"), tempfile.TemporaryDirectory() as home:
+            seen_bodies = []
+
+            def handle(path, auth, raw):
+                seen_bodies.append(json.loads(raw.decode("utf-8")))
+                return 200, json.dumps({"rulings": [RULE.replace(" goes", "\ngoes")]}).encode("utf-8")
+
+            with FakeTabula(handle) as server:
+                write_tabula_settings(home, "claude", server.url, token)
+                code, out, err, log = run_hook_real("claude", sample_records("claude", text="kiwi \ud83e " + RULE), clean_env("", home))
+                self.assertEqual((code, out, log), (2, "", ""))
+                self.assertIn(RULE, err)
+                self.assertNotIn("\n", err)
+                self.assertEqual(seen_bodies[0]["messages"][0]["owner"], "kiwi ? " + RULE)
 
     def test_no_transcript(self):
         self.assertEqual(self.direct(b'{"session_id":"s","transcript_path":"nowhere.jsonl","prompt_id":"now"}', 0), ("", ""))
@@ -300,21 +571,19 @@ class RulingSaved(unittest.TestCase):
 
     def test_the_installer_says_what_is_missing_without_claude(self):
         deploy = os.path.dirname(HERE)
-        for there, said in ((["codex"], True), (["agy"], True), (["codex", "claude"], False), ([], False)):
+        for there, said in ((["codex"], True), (["agy"], True), (["claude"], False), (["codex", "claude"], False), ([], False)):
             with self.subTest(there=there), tempfile.TemporaryDirectory() as home:
                 for name in there:
-                    program = os.path.join(home, name + (".cmd" if os.name == "nt" else ""))
-                    with open(program, "w", encoding="utf-8") as file:
-                        file.write("exit 1\n")
-                    os.chmod(program, 0o755)
+                    make_bin(home, name)
                 token = os.path.join(home, "token")
                 with open(token, "w", encoding="utf-8") as file:
                     file.write("made-up-token\n")
-                env = {name: value for name, value in os.environ.items() if name.upper() != "PATH"} | {"PATH": home, "HOME": home, "USERPROFILE": home}
+                env = clean_env(home if there else "", home)
                 done = subprocess.run([sys.executable, os.path.join(deploy, "agents.py"), "show", deploy, "tabula", "http://127.0.0.1:1/mcp", token, "list", "{}"],
                                       capture_output=True, env=env, cwd=home, encoding="utf-8")
                 self.assertEqual(done.returncode, 0, done.stderr)
-                self.assertEqual("the agent is told the check failed" in done.stdout, said, done.stdout)
+                self.assertEqual("Tabula's own model on this machine" in done.stdout, said, done.stdout)
+                self.assertEqual("finds fewer missed decisions" in done.stdout, said, done.stdout)
 
 
 if __name__ == "__main__":

@@ -1,13 +1,17 @@
 """Claude Code runs this in the background when a turn has ended (hook Stop, asyncRewake); Codex and Antigravity, named by
 the last argument, have no such way and wait for it.
 
-It compares what the user wrote with what the agent saved in the turn. If any rulings are missing,
-Claude Code wakes the agent once with all of them. If the check fails, the agent gets the cause and the user's words.
-Agents that no person writes to have no such words, so it does nothing for them.
+It compares what the user wrote with what the agent saved in the turn. Across all three programs, it asks Claude Code's
+model when `claude` is installed on the machine, and otherwise asks Tabula's own decision model through Tabula's server
+(`POST /rulings`). If any rulings are missing, it wakes the agent once with all of them. If the chosen model fails, the
+agent gets the cause and the user's words once, with no silent switch to the other model. Agents that no person writes to
+have no such words, so it does nothing for them.
 """
 import json
 import os
 import re
+import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -152,12 +156,12 @@ def turn_elsewhere(said):
     return [(agent, text) for agent, text in messages if words(text)], saved
 
 
-def rulings(messages, saved):
+def rulings(messages, saved, claude="claude"):
     """One quote from the user for each ruling missing from the saves."""
     # A quote occupies one line. Otherwise the model sometimes copies JSON's literal \n into the middle of it.
     turns = [{"before": said[-600:], "owner": " ".join(text.splitlines())} for said, text in messages]
     asked = json.dumps({"messages": turns, "saved": saved}, ensure_ascii=False)
-    command = ["claude", "-p", "--model", MODEL, "--setting-sources", "", "--strict-mcp-config", "--tools", "",
+    command = [claude, "-p", "--model", MODEL, "--setting-sources", "", "--strict-mcp-config", "--tools", "",
                "--no-session-persistence", "--output-format", "json", "--system-prompt", QUESTION.strip()]
     try:
         done = subprocess.run(command, input=asked.encode("utf-8", "replace"), capture_output=True, timeout=SECONDS, cwd=tempfile.gettempdir(),
@@ -187,6 +191,70 @@ def rulings(messages, saved):
     return found
 
 
+def rulings_in_tabula(said, messages, saved):
+    """Ask Tabula's own decision model through POST /rulings when Claude Code is not installed."""
+    import tabula_hook
+
+    try:
+        entry = tabula_hook.entry_of("tabula", said.get("cwd") or ".")
+    except tabula_hook.Failed as error:
+        raise NoAnswer(f"tabula: {error}") from None
+    address = re.match(r"http://([^/:]+):(\d+)(/.*)?$", entry.get("url", ""))
+    if not address:
+        raise NoAnswer(f"tabula address can't be used: {entry.get('url')}")
+    host, port = address[1], int(address[2])
+    path = f"{(address[3] or '').removesuffix('/mcp').rstrip('/')}/rulings"
+    headers = {
+        **entry.get("headers", {}),
+        "Host": f"{host}:{port}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    turns = [{"before": before[-600:], "owner": text} for before, text in messages]
+    body = json.dumps({"messages": turns, "saved": saved}, ensure_ascii=False).encode("utf-8", "replace")
+    head = "".join(f"{name}: {value}\r\n" for name, value in headers.items())
+    request = f"POST {path} HTTP/1.0\r\n{head}Content-Length: {len(body)}\r\n\r\n".encode("utf-8", "replace") + body
+    until = time.monotonic() + SECONDS
+
+    def left():
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        return remaining
+
+    try:
+        with socket.create_connection((host, port), left()) as line:
+            line.settimeout(left())
+            line.sendall(request)
+            answer = bytearray()
+            while True:
+                line.settimeout(left())
+                part = line.recv(1 << 16)
+                if not part:
+                    break
+                answer += part
+    except TimeoutError:
+        raise NoAnswer(f"no answer from tabula within {SECONDS} seconds") from None
+    except OSError as error:
+        raise NoAnswer(f"tabula can't be reached: {error.strerror or error}") from None
+    head_bytes, _, reply_body = bytes(answer).partition(b"\r\n\r\n")
+    status = head_bytes.split(b" ", 2)[1:2]
+    if status in ([b"401"], [b"403"]):
+        raise NoAnswer("tabula refused the token")
+    if status != [b"200"]:
+        code = (b" ".join(status) or b"nothing").decode("ascii", "replace")
+        detail = reply_body.decode("utf-8", "replace").strip()[:120]
+        raise NoAnswer(f"tabula answered with {code}{f': {detail}' if detail else ''}")
+    try:
+        reply = json.loads(reply_body)
+        items = reply["rulings"]
+        if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+            raise TypeError
+    except (ValueError, KeyError, TypeError):
+        raise NoAnswer("tabula's answer can't be read") from None
+    return [quote for item in items if (quote := " ".join(item.split()))]
+
+
 def short(text):
     text = " ".join(text.split())
     return text if len(text) <= 300 else text[:300] + " ..."
@@ -204,7 +272,8 @@ def main():
         messages, saved = turn(said["transcript_path"], said["prompt_id"]) if PROGRAM == "claude" else turn_elsewhere(said)
         if not messages:
             return 0
-        found = rulings(messages, saved)
+        claude = shutil.which("claude")
+        found = rulings(messages, saved, claude) if claude else rulings_in_tabula(said, messages, saved)
         if not found:
             return 0
         quotes = " / ".join(f'"{quote}"' for quote in found)

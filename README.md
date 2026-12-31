@@ -15,8 +15,9 @@ searching for their meaning rather than their exact words. Tabula is a single [M
 server with seven tools and one SQLite file.
 
 The server runs its models on your own CPU and sends no text anywhere. The installer, however, adds a hook to your agents
-that sends what you write, and the end of the agent's message before it, to a Claude model, as described under
-[Who is calling](#who-is-calling).
+that checks for unsaved decisions: when Claude Code is installed it sends what you write, the end of the agent's message
+before it, and what was saved that turn to a Claude model; without Claude Code it uses Tabula's own model on this machine,
+as described under [Who is calling](#who-is-calling).
 
 If everything your agents need to know fits into the instructions file they read at startup, keep it there; you don't
 need Tabula.
@@ -237,10 +238,14 @@ there a hook refuses the change before it reaches the server.
 The installer adds two more hooks to all three. One shows the agent memories that matter right now and that it doesn't
 already have in its context: after its context has been compacted, when you send a message, and before it instructs
 another agent, asks you a question or runs a command such as `git push` or `rm` (in Antigravity, only right after such a
-command). The other reminds the agent once about any decisions it seems to have missed, even if it saved others.
-It sends your messages, the end of the agent's reply before each message, and the text the agent saved in Tabula
-that turn to a Claude model on your own account. See [deploy/README.md](deploy/README.md#put-it-into-the-agents)
-for what differs between the three.
+command). The other reminds the agent once about any decisions it seems to have missed, even if it saved others. Across Claude Code,
+Codex and Antigravity alike, if Claude Code is installed on the machine the hook asks a Claude model on your own account,
+sending your messages, the end of the agent's reply before each message, and the text the agent saved in Tabula that turn;
+if Claude Code is installed and fails, the hook reports that failure once and does not switch to the built-in model. If
+Claude Code is not installed, the hook asks Tabula's own model through the local server instead: nothing leaves the machine,
+though the built-in model finds fewer missed decisions than Claude. On 272 recorded turns it found 23 of 43 with an unsaved
+decision and stopped wrongly at 20 of 229 clean ones. See
+[deploy/README.md](deploy/README.md#put-it-into-the-agents) for what differs between the three.
 
 ## Settings
 
@@ -249,7 +254,7 @@ the programs that run them, and the two tokens. All eight are required, and all 
 [src/main.rs](src/main.rs). If you start the server as shown above, you don't have to set any of them yourself: the
 image contains all but the tokens, and `run_live.sh` reads those from your credentials folder.
 
-The maximum length of a memory and the thresholds for recognising duplicates can't be configured. They are constants in
+The maximum length of a memory and the model thresholds can't be configured. They are constants in
 the code, next to the measurements they are based on.
 
 ## Backup, restore and a new version

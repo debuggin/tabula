@@ -1,5 +1,5 @@
-//! A memory for AI agents, served over MCP (`POST /mcp`). `POST /caller` takes the note of Claude Code's hook, and `GET /health` answers
-//! once it serves.
+//! A memory for AI agents, served over MCP (`POST /mcp`). `POST /caller` takes the note of Claude Code's hook,
+//! `POST /rulings` checks a turn for unsaved rulings with the built-in decision model, and `GET /health` answers once it serves.
 //!
 //! Its settings are environment variables, all of them needed:
 //! - `TABULA_STORE`: the SQLite file
@@ -16,6 +16,7 @@ mod embed;
 mod health;
 mod ids;
 mod mcp;
+mod rulings;
 mod store;
 mod tools;
 mod wrong;
@@ -79,9 +80,11 @@ async fn run() -> Result<(), String> {
     };
     // A note has the arguments of the call in it, and more.
     let told = post(told).layer(DefaultBodyLimit::max(2 * LONGEST));
+    let check = post(rulings).layer(DefaultBodyLimit::max(2 * LONGEST));
     let routes = Router::new()
         .route("/mcp", post(mcp).layer(DefaultBodyLimit::max(LONGEST)))
         .route("/caller", told)
+        .route("/rulings", check)
         .with_state(Arc::new(app))
         .merge(health::routes(None));
     eprintln!("tabula {} on {listen}", env!("CARGO_PKG_VERSION"));
@@ -152,14 +155,18 @@ fn digest(token: &str) -> [u8; 32] {
 }
 
 /// Some(true): read-only. The digests are compared, so the time it takes says nothing about the token.
-fn read_only(app: &App, headers: &HeaderMap) -> Option<bool> {
+fn check_token(full: [u8; 32], read_only: [u8; 32], headers: &HeaderMap) -> Option<bool> {
     let (scheme, token) = headers.get(header::AUTHORIZATION)?.to_str().ok()?.split_once(' ')?;
     let given = digest(token);
     match scheme.eq_ignore_ascii_case("Bearer") {
-        true if given == app.full => Some(false),
-        true if given == app.read_only => Some(true),
+        true if given == full => Some(false),
+        true if given == read_only => Some(true),
         _ => None,
     }
+}
+
+fn read_only(app: &App, headers: &HeaderMap) -> Option<bool> {
+    check_token(app.full, app.read_only, headers)
 }
 
 fn no_token() -> Response {
@@ -174,6 +181,21 @@ async fn told(State(app): State<Arc<App>>, headers: HeaderMap, note: String) -> 
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(why) => (StatusCode::BAD_REQUEST, why).into_response(),
     }
+}
+
+async fn check_rulings(broad: &broad::Broad, full: [u8; 32], read_only: [u8; 32], headers: &HeaderMap, body: &str) -> Response {
+    if check_token(full, read_only, headers).is_none() {
+        return no_token();
+    }
+    match rulings::missing(broad, body).await {
+        Ok(found) => ([(header::CONTENT_TYPE, "application/json")], serde_json::json!({"rulings": found}).to_string()).into_response(),
+        Err(wrong::Wrong::Refused(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
+        Err(wrong::Wrong::Broke(why)) => (StatusCode::SERVICE_UNAVAILABLE, why).into_response(),
+    }
+}
+
+async fn rulings(State(app): State<Arc<App>>, headers: HeaderMap, body: String) -> Response {
+    check_rulings(&app.tools.broad, app.full, app.read_only, &headers, &body).await
 }
 
 async fn mcp(State(app): State<Arc<App>>, headers: HeaderMap, message: String) -> Response {
@@ -258,6 +280,61 @@ mod tests {
             assert!(!is_open(&file));
         }
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rulings_endpoint_checks_auth_and_maps_outcomes() {
+        let dummy = std::env::temp_dir().join(format!("tabula-rulings-dummy-{}", uuid::Uuid::now_v7()));
+        std::fs::write(&dummy, b"not a program").unwrap();
+        let broad = broad::Broad::new(dummy.clone(), dummy.clone()).unwrap();
+        let state = Arc::new((broad, digest("rw-secret"), digest("ro-secret")));
+        let route = post(|State(state): State<Arc<(broad::Broad, [u8; 32], [u8; 32])>>, headers: HeaderMap, body: String| async move {
+            check_rulings(&state.0, state.1, state.2, &headers, &body).await
+        })
+        .layer(DefaultBodyLimit::max(2 * LONGEST));
+        let routes = Router::new().route("/rulings", route).with_state(state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, routes).with_graceful_shutdown(async { _ = stopped.await }).await.unwrap();
+        });
+
+        let post_rulings = |auth: Option<&str>, body: &str| {
+            let auth = auth.map(str::to_string);
+            let body = body.to_string();
+            async move {
+                let mut line = TcpStream::connect(address).await.unwrap();
+                let auth_line = auth.map_or_else(String::new, |token| format!("Authorization: Bearer {token}\r\n"));
+                let request = format!(
+                    "POST /rulings HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n{auth_line}Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                line.write_all(request.as_bytes()).await.unwrap();
+                let mut reply = String::new();
+                line.read_to_string(&mut reply).await.unwrap();
+                reply
+            }
+        };
+
+        let missing = post_rulings(None, r#"{"messages":[]}"#).await;
+        assert!(missing.starts_with("HTTP/1.1 401 ") || missing.starts_with("HTTP/1.0 401 "), "{missing}");
+        let wrong = post_rulings(Some("bad-token"), r#"{"messages":[]}"#).await;
+        assert!(wrong.starts_with("HTTP/1.1 401 ") || wrong.starts_with("HTTP/1.0 401 "), "{wrong}");
+        let bad_json = post_rulings(Some("rw-secret"), "{not json").await;
+        assert!(bad_json.starts_with("HTTP/1.1 400 ") || bad_json.starts_with("HTTP/1.0 400 "), "{bad_json}");
+        for token in ["rw-secret", "ro-secret"] {
+            let ok = post_rulings(Some(token), r#"{"messages":[]}"#).await;
+            assert!(ok.starts_with("HTTP/1.1 200 ") || ok.starts_with("HTTP/1.0 200 "), "{ok}");
+            assert!(ok.ends_with(r#"{"rulings":[]}"#), "{ok}");
+        }
+        let broke = post_rulings(Some("rw-secret"), r#"{"messages":[{"owner":"Every file goes in kiwi."}]}"#).await;
+        assert!(broke.starts_with("HTTP/1.1 503 ") || broke.starts_with("HTTP/1.0 503 "), "{broke}");
+        assert!(broke.contains("the decision model:"), "{broke}");
+
+        stop.send(()).unwrap();
+        server.await.unwrap();
+        std::fs::remove_file(dummy).unwrap();
     }
 
     #[cfg(unix)]

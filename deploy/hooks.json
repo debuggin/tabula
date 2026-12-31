@@ -1,5 +1,5 @@
 {
-  "Without Claude Code": "The reminder to save decisions asks Claude Code which ones are missing. Without Claude Code the agent is told the check failed and must check for missing decisions itself after each turn in which the user wrote",
+  "Without Claude Code": "Without Claude Code, the reminder to save decisions asks Tabula's own model on this machine instead of Claude. Nothing leaves the machine, and the built-in model finds fewer missed decisions",
   "Claude Code": {
     "PreToolUse": [
       {

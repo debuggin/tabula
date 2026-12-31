@@ -60,8 +60,8 @@ The [README](../README.md#start-it) shows how to create the two tokens and start
 for startup. A failed check changes the status without restarting the server.
 If startup fails, the server gives the check time to record which component failed before exiting.
 On success, `docker logs tabula` says `tabula <version> on 0.0.0.0:8767`, the address inside the container. When idle, the
-server uses a little over 100 MB of memory per processor, or 2.4 GB on 21 of them. While memories are being saved it uses
-about 3 GB more, which it releases two minutes after the last one.
+server uses a little over 100 MB of memory per processor, or 2.4 GB on 21 of them. While memories are being saved or turns
+are checked with the built-in model it uses about 3 GB more, which it releases two minutes after the last check.
 
 To switch to another version, build its image, look up which volume the store is in, and then start the new image on that
 same volume:
@@ -137,10 +137,19 @@ three seconds. The hook waits up to eight seconds. If the answer doesn't arrive 
 cause and carries on; the cause is also written to `tabula_hook.log` in the settings folder. To test the hook, run
 `python hooks/test_tabula_hook.py`, or `python3` where there is no `python`.
 
-The last, `hooks/ruling_saved.py`, asks a Claude model through `claude -p` at the end of each turn in which the user wrote.
-It sends Claude the user's messages, up to 600 characters from the end of what the agent had said before each, and the
-text saved in that turn by successful calls to `remember` or `change`. For a change to a passage, only the new passage
-goes with it. This applies even if the agent is Codex or Antigravity.
+The last, `hooks/ruling_saved.py`, checks at the end of each turn in which the user wrote whether any lasting decision is
+missing from what the agent saved by successful calls to `remember` or `change` (for a change to a passage, only the new
+passage). Across Claude Code, Codex and Antigravity alike, which model it asks depends on whether `claude` is installed on
+the machine:
+
+- When `claude` is installed, the hook asks a Claude model through `claude -p`, sending the user's messages, up to
+  600 characters from the end of what the agent had said before each, and the saved texts to your Claude account. If
+  `claude` is installed and fails (no sign-in, no quota, timeout or error), the hook reports the failure once and does not
+  switch to the built-in model.
+- When `claude` is not installed, the hook sends the same turn data to Tabula's own server (`POST /rulings`), which checks
+  each sentence locally with Tabula's built-in decision model. Nothing leaves the machine and nothing is reported about
+  `claude` being absent, though the built-in model finds fewer missed decisions than Claude: on 272 recorded turns it found
+  23 of 43 with an unsaved decision and stopped wrongly at 20 of 229 clean ones.
 
 If any lasting decisions seem to be missing from those saves, the hook wakes the agent once and quotes them together.
 It does nothing for agents that no person writes to. If the check fails, the hook tells the agent once what went wrong
@@ -157,9 +166,10 @@ The three agents don't offer hooks the same possibilities:
 | Reminder to save | in the background | the turn ends only after the check, usually a few seconds | as in Codex |
 | Changes refused to agents started by others | by the server | by the server | by the server, and by `tabula_hook.py` for `agy -p` |
 
-For Codex and Antigravity the reminder needs Claude Code on the same machine, logged in. Without it, the agent gets
-the failure notice after each turn in which the user wrote, even if the agent saved something. The hooks were tried
-with Codex and Antigravity on Windows, not yet on Linux or macOS.
+Without Claude Code on the machine, Codex and Antigravity use Tabula's built-in model through the local server instead:
+nothing leaves the machine, and the agent goes on only when an unsaved decision is found (or if the server itself fails),
+though the built-in model finds fewer missed decisions than Claude. The hooks were tried with Codex and Antigravity on
+Windows, not yet on Linux or macOS.
 
 ## Back up
 
